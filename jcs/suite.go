@@ -388,9 +388,20 @@ func marshalStrict(data any) ([]byte, error) {
 	if err := validateStrictBytes(encoded); err != nil {
 		return nil, err
 	}
-	// The value as well, because the one thing the bytes cannot show is a
-	// plain Go string holding invalid UTF-8: encoding/json has already
-	// replaced it with U+FFFD by the time they exist.
+	// The value as well, because the bytes cannot show invalid UTF-8 that
+	// encoding/json had already replaced with U+FFFD before they existed:
+	// in a plain Go string, in a typed string used as a map key, or in what
+	// a MarshalText method returned.
+	//
+	// One residue, which no scheme that calls a marshaler twice can close: a
+	// MarshalText method that returns invalid UTF-8 on the call whose output
+	// is signed and valid UTF-8 on the call this one makes. Unlike
+	// MarshalJSON, whose bad output encoding/json passes through for the
+	// check above to catch, MarshalText output is repaired on the way into
+	// the bytes, so nothing survives to be seen. It needs a non-deterministic
+	// marshaler on a type the signer supplied to itself, and the verifying
+	// side parses JSON rather than building such types, so it is recorded
+	// rather than defended against.
 	if _, err := jsonv2.Marshal(data, strictMarshalOptions); err != nil {
 		return nil, err
 	}

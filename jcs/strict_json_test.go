@@ -289,3 +289,26 @@ func TestRefusesRawMarshalerOutputThatJCSProhibits(t *testing.T) {
 		})
 	}
 }
+
+// encoding/json repairs invalid UTF-8 returned by a MarshalText method and
+// in a typed string used as a map key, so neither survives into the bytes.
+// Both are caught on the value instead, and are pinned here because the
+// bytes-level check cannot see them.
+type badText struct{}
+
+func (badText) MarshalText() ([]byte, error) { return []byte("a\xffb"), nil }
+
+type textKey string
+
+func TestRefusesInvalidUTF8TheBytesCannotShow(t *testing.T) {
+	t.Run("MarshalText output", func(t *testing.T) {
+		if _, err := marshalStrict(map[string]any{"v": badText{}}); err == nil {
+			t.Fatal("marshalStrict accepted invalid UTF-8 from a MarshalText method")
+		}
+	})
+	t.Run("typed string map key", func(t *testing.T) {
+		if _, err := marshalStrict(map[textKey]any{textKey("a\xffb"): 1}); err == nil {
+			t.Fatal("marshalStrict accepted invalid UTF-8 in a typed map key")
+		}
+	})
+}

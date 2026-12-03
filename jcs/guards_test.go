@@ -101,22 +101,33 @@ func TestANullContextEntrySurvivesItsOwnRoundTrip(t *testing.T) {
 func TestAReplacedContextDoesNotVerifyAgainstANullContextProof(t *testing.T) {
 	pub, priv := testKeys(t)
 
-	signed, err := NewSuite().Sign(map[string]any{"@context": nil, "hello": "world"}, priv, signOpts())
-	if err != nil {
-		t.Fatalf("Sign: %v", err)
-	}
-	if err := NewSuite().Verify(signed, pub); err != nil {
-		t.Fatalf("Verify rejected the document it just signed: %v", err)
-	}
+	// A Go nil is only one way to hold a JSON null: a typed nil slice is not
+	// == nil, yet it marshals to null and hashes as null, so each of these
+	// reaches verification as a null context and must be guarded alike.
+	for name, nullCtx := range map[string]any{
+		"untyped nil":   nil,
+		"[]any(nil)":    []any(nil),
+		"[]string(nil)": []string(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			signed, err := NewSuite().Sign(map[string]any{"@context": nullCtx, "hello": "world"}, priv, signOpts())
+			if err != nil {
+				t.Fatalf("Sign: %v", err)
+			}
+			if err := NewSuite().Verify(signed, pub); err != nil {
+				t.Fatalf("Verify rejected the document it just signed: %v", err)
+			}
 
-	altered := map[string]any{}
-	for k, v := range signed {
-		altered[k] = v
-	}
-	altered[keyContext] = []any{"https://attacker.example/evil/v1"}
+			altered := map[string]any{}
+			for k, v := range signed {
+				altered[k] = v
+			}
+			altered[keyContext] = []any{"https://attacker.example/evil/v1"}
 
-	if err := NewSuite().Verify(altered, pub); err == nil {
-		t.Fatal("Verify accepted a document whose @context was replaced after signing")
+			if err := NewSuite().Verify(altered, pub); err == nil {
+				t.Fatal("Verify accepted a document whose @context was replaced after signing")
+			}
+		})
 	}
 }
 

@@ -402,8 +402,8 @@ func contextStartsWith(docCtx, proofCtx any) bool {
 	// zero-length prefix that every document context starts with, and
 	// validateContext then overwrites the document's context with null before
 	// hashing - so a document whose context was replaced still verifies.
-	if docCtx == nil || proofCtx == nil {
-		return docCtx == nil && proofCtx == nil
+	if isJSONNull(docCtx) || isJSONNull(proofCtx) {
+		return isJSONNull(docCtx) && isJSONNull(proofCtx)
 	}
 	// Normalize both to slices for comparison
 	docSlice := normalizeContext(docCtx)
@@ -420,6 +420,18 @@ func contextStartsWith(docCtx, proofCtx any) bool {
 	}
 
 	return true
+}
+
+// isJSONNull reports whether a value serializes to JSON null. A Go nil in an
+// any is only one way to hold a null: []string(nil) and []any(nil) carry a
+// type, so they are not == nil, yet they marshal to null and hash as null.
+// Comparing @context by Go nilness alone let those straight past the guard.
+func isJSONNull(v any) bool {
+	if v == nil {
+		return true
+	}
+	b, err := json.Marshal(v)
+	return err == nil && string(b) == "null"
 }
 
 // normalizeContext converts a @context value to a slice of values.
@@ -446,8 +458,8 @@ func normalizeContext(ctx any) []any {
 func contextValuesEqual(a, b any) bool {
 	// A JSON null on both sides is the same value. Without this, a document
 	// whose @context holds a null signs but then fails its own verification.
-	if a == nil || b == nil {
-		return a == nil && b == nil
+	if isJSONNull(a) || isJSONNull(b) {
+		return isJSONNull(a) && isJSONNull(b)
 	}
 	// Compare each value's canonical JSON, so two contexts that serialize
 	// identically are equal whatever their concrete Go types. A document the

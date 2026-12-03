@@ -190,20 +190,33 @@ func TestStrictMarshalMatchesEncodingJSON(t *testing.T) {
 		NilMap   map[string]string `json:"nilMap"`
 	}
 
+	// Struct tags only this library understands are a way the two could
+	// still diverge, so they are pinned here as well.
+	type formatTag struct {
+		Data []byte `json:"data,format:array"`
+	}
+	type embedTag struct {
+		Name  string         `json:"name"`
+		Extra map[string]any `json:",embed"`
+	}
+
 	for name, v := range map[string]any{
-		"struct":  doc{Name: "x", Digest: [4]byte{1, 2, 3, 4}, Raw: []byte{5, 6}},
-		"map":     map[string]any{"html": "<a>&amp;</a>", "uni": "héllo ☃", "n": 1.5, "nil": nil},
-		"nested":  map[string]any{"o": map[string]any{"b": []any{1, "two", nil}, "a": true}},
-		"strings": map[string]any{"esc": "line\nbreak\ttab\"quote\\"},
+		"struct":     doc{Name: "x", Digest: [4]byte{1, 2, 3, 4}, Raw: []byte{5, 6}},
+		"map":        map[string]any{"html": "<a>&amp;</a>", "uni": "héllo ☃", "n": 1.5, "nil": nil},
+		"nested":     map[string]any{"o": map[string]any{"b": []any{1, "two", nil}, "a": true}},
+		"strings":    map[string]any{"esc": "line\nbreak\ttab\"quote\\"},
+		"format tag": formatTag{Data: []byte{1, 2}},
+		"embed tag":  embedTag{Name: "x", Extra: map[string]any{"k": "v"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			want, err := encjson.Marshal(v)
-			if err != nil {
-				t.Fatalf("encoding/json: %v", err)
-			}
-			got, err := marshalStrict(v)
-			if err != nil {
-				t.Fatalf("marshalStrict: %v", err)
+			// Outcome, not just output: where encoding/json refuses a value,
+			// this encoder has to refuse it too, or it would sign something
+			// the library it replaces would never have produced.
+			want, wantErr := encjson.Marshal(v)
+			got, gotErr := marshalStrict(v)
+
+			if (wantErr == nil) != (gotErr == nil) {
+				t.Fatalf("encoding/json err=%v but marshalStrict err=%v", wantErr, gotErr)
 			}
 			if string(got) != string(want) {
 				t.Fatalf("marshalStrict wrote\n  %s\nencoding/json wrote\n  %s", got, want)

@@ -1,0 +1,95 @@
+// Tests for the input guards added after this package moved here from vc.
+// They live apart from suite_test.go so that file stays byte-identical to
+// the one the package was moved with.
+package jcs
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"strings"
+	"testing"
+)
+
+func testKeys(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	return pub, priv
+}
+
+func signOpts() *SignOptions {
+	return &SignOptions{
+		VerificationMethod: "did:example:1#key-1",
+		ProofPurpose:       "assertionMethod",
+	}
+}
+
+// A seed is 32 bytes and a private key 64. Casting a seed to a private key
+// used to reach ed25519.Sign, which panics on a key of the wrong length.
+func TestSignRefusesAPrivateKeyOfTheWrongLength(t *testing.T) {
+	_, priv := testKeys(t)
+	doc := map[string]any{"hello": "world"}
+
+	for name, key := range map[string]ed25519.PrivateKey{
+		"seed-sized": ed25519.PrivateKey(priv.Seed()),
+		"empty":      {},
+		"one byte":   {0x01},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := NewSuite().Sign(doc, key, signOpts())
+			if err == nil {
+				t.Fatal("Sign accepted a private key of the wrong length")
+			}
+			if !strings.Contains(err.Error(), "private key is") {
+				t.Fatalf("want a private-key length error, got %v", err)
+			}
+		})
+	}
+}
+
+// ed25519.PublicKey{} is not nil, so the nil check alone let it through to
+// ed25519.Verify, which panics on a key of the wrong length.
+func TestVerifyRefusesAPublicKeyOfTheWrongLength(t *testing.T) {
+	_, priv := testKeys(t)
+	signed, err := NewSuite().Sign(map[string]any{"hello": "world"}, priv, signOpts())
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+
+	for name, key := range map[string]ed25519.PublicKey{
+		"empty":      {},
+		"one byte":   {0x01},
+		"too long":   make([]byte, ed25519.PublicKeySize+1),
+		"seed-sized": make([]byte, ed25519.PublicKeySize-1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := NewSuite().Verify(signed, key)
+			if err == nil {
+				t.Fatal("Verify accepted a public key of the wrong length")
+			}
+			if !strings.Contains(err.Error(), "public key is") {
+				t.Fatalf("want a public-key length error, got %v", err)
+			}
+		})
+	}
+}
+
+// A document that signs must verify unchanged. Two JSON nulls in @context
+// used to compare unequal, so this round trip failed at its own proof.
+func TestANullContextEntrySurvivesItsOwnRoundTrip(t *testing.T) {
+	pub, priv := testKeys(t)
+	doc := map[string]any{
+		"@context": []any{"https://www.w3.org/ns/credentials/v2", nil},
+		"hello":    "world",
+	}
+
+	signed, err := NewSuite().Sign(doc, priv, signOpts())
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if err := NewSuite().Verify(signed, pub); err != nil {
+		t.Fatalf("Verify rejected the document it just signed: %v", err)
+	}
+}

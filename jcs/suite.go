@@ -98,6 +98,9 @@ func validateSignInputs(document any, key ed25519.PrivateKey, opts *SignOptions)
 	if key == nil {
 		return fmt.Errorf("private key is nil")
 	}
+	if len(key) != ed25519.PrivateKeySize {
+		return fmt.Errorf("private key is %d bytes, want %d", len(key), ed25519.PrivateKeySize)
+	}
 	if opts == nil {
 		return fmt.Errorf("sign options are nil")
 	}
@@ -224,6 +227,9 @@ func (s *Suite) Verify(document any, publicKey ed25519.PublicKey) error {
 func (s *Suite) VerifyWithProof(document map[string]any, proof map[string]any, publicKey ed25519.PublicKey) error {
 	if publicKey == nil {
 		return fmt.Errorf("public key is nil")
+	}
+	if len(publicKey) != ed25519.PublicKeySize {
+		return fmt.Errorf("public key is %d bytes, want %d", len(publicKey), ed25519.PublicKeySize)
 	}
 
 	signatureBytes, err := validateAndDecodeProof(proof)
@@ -430,6 +436,11 @@ func normalizeContext(ctx any) []any {
 
 // contextValuesEqual compares two @context values for equality.
 func contextValuesEqual(a, b any) bool {
+	// A JSON null on both sides is the same value. Without this, a document
+	// whose @context holds a null signs but then fails its own verification.
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
 	// For strings, direct comparison
 	if aStr, ok := a.(string); ok {
 		if bStr, ok := b.(string); ok {

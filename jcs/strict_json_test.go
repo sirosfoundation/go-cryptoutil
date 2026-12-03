@@ -8,6 +8,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	encjson "encoding/json"
+
+	"github.com/go-json-experiment/json/jsontext"
 	"testing"
 )
 
@@ -311,4 +313,38 @@ func TestRefusesInvalidUTF8TheBytesCannotShow(t *testing.T) {
 			t.Fatal("marshalStrict accepted invalid UTF-8 in a typed map key")
 		}
 	})
+}
+
+// encoding/json prefers MarshalText here; this package's validator prefers
+// MarshalJSONTo. A type implementing both is therefore read differently by
+// each, with no non-determinism involved, and the repaired UTF-8 is not
+// refused. What must still hold is the guarantee the bytes check gives:
+// whatever is signed is well formed.
+type splitBrainMarshaler struct{}
+
+func (splitBrainMarshaler) MarshalText() ([]byte, error) { return []byte("a\xffb"), nil }
+
+func (splitBrainMarshaler) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return enc.WriteToken(jsontext.String("clean"))
+}
+
+func TestSignedBytesStayWellFormedWhenTheLibrariesDisagree(t *testing.T) {
+	pub, priv := strictKeys(t)
+	doc := map[string]any{"k": splitBrainMarshaler{}}
+
+	encoded, err := marshalStrict(doc)
+	if err != nil {
+		t.Skip("the libraries agree on this type here; nothing to pin")
+	}
+	if err := validateStrictBytes(encoded); err != nil {
+		t.Fatalf("signed bytes are not well formed: %v", err)
+	}
+
+	signed, err := NewSuite().Sign(doc, priv, strictOpts())
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if err := NewSuite().Verify(signed, pub); err != nil {
+		t.Fatalf("Verify rejected the document it just signed: %v", err)
+	}
 }

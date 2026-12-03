@@ -28,7 +28,7 @@ jobs:
       # Nested modules are not reached by ./... so each gets its own profile.
       - name: Generate coverage reports
         run: |
-          for d in . brainpool ecparams pkcs11pool; do
+          for d in . brainpool ecparams pkcs11pool jcs; do
             (cd "$d" && go test -coverprofile=cover.out -covermode=atomic ./...)
           done
 
@@ -44,4 +44,4 @@ jobs:
             -Dsonar.tests=.
             -Dsonar.test.inclusions=**/*_test.go
             -Dsonar.exclusions=**/*_test.go,**/testdata/**
-            -Dsonar.go.coverage.reportPaths=cover.out,brainpool/cover.out,ecparams/cover.out,pkcs11pool/cover.out
+            -Dsonar.go.coverage.reportPaths=cover.out,brainpool/cover.out,ecparams/cover.out,pkcs11pool/cover.out,jcs/cover.out

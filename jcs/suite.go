@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"time"
 
+	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
 	"github.com/multiformats/go-multibase"
 )
@@ -327,9 +328,30 @@ func verifySignature(docWithoutProof, proofConfig map[string]any, signatureBytes
 	return nil
 }
 
+// strictMarshalOptions holds the experimental encoder to encoding/json's
+// output for the two values where the two disagree: both write a nil slice
+// or a nil map as null. Without them a document carrying either would hash
+// differently than it did before, which would invalidate its signature.
+var strictMarshalOptions = jsonv2.JoinOptions(
+	jsonv2.FormatNilSliceAsNull(true),
+	jsonv2.FormatNilMapAsNull(true),
+)
+
+// marshalStrict encodes a value the way a signature over it requires:
+// refusing what JCS cannot represent faithfully, rather than altering it.
+//
+// encoding/json replaces invalid UTF-8 with U+FFFD and keeps the last of a
+// repeated member name. Either transformation means the bytes that get
+// signed no longer determine the document that was signed, so two different
+// documents can share one signature. RFC 8785 prohibits both. The
+// experimental encoder refuses both, nested members included.
+func marshalStrict(data any) ([]byte, error) {
+	return jsonv2.Marshal(data, strictMarshalOptions)
+}
+
 // Canonicalize applies JSON Canonicalization Scheme (RFC 8785) to the input.
 func Canonicalize(data any) ([]byte, error) {
-	jsonBytes, err := json.Marshal(data)
+	jsonBytes, err := marshalStrict(data)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal to JSON: %w", err)
 	}
@@ -348,7 +370,7 @@ func toMap(data any) (map[string]any, error) {
 		return m, nil
 	}
 
-	jsonBytes, err := json.Marshal(data)
+	jsonBytes, err := marshalStrict(data)
 	if err != nil {
 		return nil, err
 	}
@@ -439,7 +461,7 @@ func isJSONNull(v any) bool {
 	if v == nil {
 		return true
 	}
-	b, err := json.Marshal(v)
+	b, err := marshalStrict(v)
 	return err == nil && string(b) == "null"
 }
 

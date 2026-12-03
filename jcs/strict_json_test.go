@@ -1,0 +1,147 @@
+// Tests for what this suite refuses to encode. RFC 8785 prohibits invalid
+// Unicode and duplicate member names; encoding/json silently repaired both,
+// which let two different documents share one set of signed bytes.
+package jcs
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	encjson "encoding/json"
+	"testing"
+)
+
+func strictKeys(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	return pub, priv
+}
+
+func strictOpts() *SignOptions {
+	return &SignOptions{VerificationMethod: "did:example:1#key-1", ProofPurpose: "assertionMethod"}
+}
+
+// A lone 0xff is not valid UTF-8. encoding/json wrote it as U+FFFD, so this
+// document and one that really held U+FFFD canonicalized to the same bytes
+// and a signature over either covered both.
+func TestSignRefusesInvalidUTF8(t *testing.T) {
+	_, priv := strictKeys(t)
+	invalid := string([]byte{0x66, 0xff, 0x6f})
+
+	for name, doc := range map[string]any{
+		"in a value":        map[string]any{"name": invalid},
+		"in a key":          map[string]any{invalid: "value"},
+		"nested in a value": map[string]any{"outer": map[string]any{"inner": invalid}},
+		"inside an array":   map[string]any{"list": []any{"fine", invalid}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := NewSuite().Sign(doc, priv, strictOpts()); err == nil {
+				t.Fatal("Sign accepted a document holding invalid UTF-8")
+			}
+		})
+	}
+}
+
+// The replacement character itself is ordinary text and must still sign, or
+// the fix would be refusing valid documents rather than invalid bytes.
+func TestSignAcceptsTheReplacementCharacterItself(t *testing.T) {
+	pub, priv := strictKeys(t)
+	signed, err := NewSuite().Sign(map[string]any{"name": "f�o"}, priv, strictOpts())
+	if err != nil {
+		t.Fatalf("Sign refused a document holding a real U+FFFD: %v", err)
+	}
+	if err := NewSuite().Verify(signed, pub); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+}
+
+// The attack the lossy encoder allowed: sign a document that really holds
+// U+FFFD, then present one holding the raw invalid bytes it was standing in
+// for. encoding/json canonicalized both to the same thing, so the second
+// verified under the first one's signature while any other reader saw
+// different bytes. The two must not share a signature.
+func TestVerifyRefusesInvalidUTF8StandingInForAReplacementCharacter(t *testing.T) {
+	pub, priv := strictKeys(t)
+
+	signed, err := NewSuite().Sign(map[string]any{"name": "f\uFFFDo"}, priv, strictOpts())
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if err := NewSuite().Verify(signed, pub); err != nil {
+		t.Fatalf("Verify rejected the document it just signed: %v", err)
+	}
+
+	swapped := map[string]any{}
+	for k, v := range signed {
+		swapped[k] = v
+	}
+	swapped["name"] = string([]byte{0x66, 0xff, 0x6f})
+
+	if err := NewSuite().Verify(swapped, pub); err == nil {
+		t.Fatal("Verify accepted raw invalid UTF-8 under a signature made over U+FFFD")
+	}
+}
+
+// encoding/json kept the last of a repeated member name, so a document that
+// another parser reads as role=admin was signed and verified as role=reader.
+func TestRefusesDuplicateMemberNames(t *testing.T) {
+	pub, priv := strictKeys(t)
+
+	for name, raw := range map[string]string{
+		"top level":           `{"role":"admin","role":"reader"}`,
+		"nested":              `{"outer":{"role":"admin","role":"reader"}}`,
+		"in an array element": `{"list":[{"role":"admin","role":"reader"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := encjson.RawMessage(raw)
+			if _, err := NewSuite().Sign(doc, priv, strictOpts()); err == nil {
+				t.Fatal("Sign accepted a document with a duplicate member name")
+			}
+			if err := NewSuite().Verify(doc, pub); err == nil {
+				t.Fatal("Verify accepted a document with a duplicate member name")
+			}
+		})
+	}
+}
+
+// Raw JSON with no duplicates still has to sign and verify, so that the
+// refusal is about duplicates and not about raw JSON input.
+func TestRawJSONWithoutDuplicatesStillRoundTrips(t *testing.T) {
+	pub, priv := strictKeys(t)
+	signed, err := NewSuite().Sign(encjson.RawMessage(`{"role":"reader","n":3}`), priv, strictOpts())
+	if err != nil {
+		t.Fatalf("Sign refused raw JSON that holds no duplicates: %v", err)
+	}
+	if err := NewSuite().Verify(signed, pub); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if got, ok := signed["role"].(string); !ok || got != "reader" {
+		t.Fatalf("role is %v, want reader", signed["role"])
+	}
+}
+
+// A nil slice or map must still encode as null. The experimental encoder
+// writes them as [] and {} unless told otherwise, and that would change the
+// bytes under every signature over such a document.
+func TestANilSliceStillEncodesAsNull(t *testing.T) {
+	for name, v := range map[string]any{
+		"[]string(nil)":       []string(nil),
+		"[]any(nil)":          []any(nil),
+		"map[string]any(nil)": map[string]any(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, err := marshalStrict(v)
+			if err != nil {
+				t.Fatalf("marshalStrict: %v", err)
+			}
+			if string(b) != "null" {
+				t.Fatalf("encoded as %s, want null", string(b))
+			}
+			if !isJSONNull(v) {
+				t.Fatal("isJSONNull said a nil value is not null")
+			}
+		})
+	}
+}

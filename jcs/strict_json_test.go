@@ -392,3 +392,42 @@ func TestVerifyInheritsTheResidueForCallerBuiltValues(t *testing.T) {
 		t.Fatalf("Verify refused the substitution, so the documented limitation no longer holds: %v", err)
 	}
 }
+
+// W3C vc-di-eddsa 3.3.2 Verify Proof, steps 4.1 and 4.2: the document's
+// @context must start with all of the proof's values in the same order, and
+// is then set equal to the proof's before hashing. Entries appended after
+// the proof's therefore verify and are dropped; a changed prefix does not.
+//
+// Pinned because the first half reads like a signature bypass and will be
+// reported as one. It is the specified algorithm, and "fixing" it would make
+// this suite non-conformant and break the W3C vectors.
+func TestContextHandlingFollowsTheSpecifiedVerifySteps(t *testing.T) {
+	pub, priv := strictKeys(t)
+	signedContext := []any{"https://www.w3.org/ns/credentials/v2"}
+
+	signed, err := NewSuite().Sign(
+		map[string]any{keyContext: signedContext, "hello": "world"}, priv, strictOpts())
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+
+	withSuffix := map[string]any{}
+	for k, v := range signed {
+		withSuffix[k] = v
+	}
+	withSuffix[keyContext] = []any{"https://www.w3.org/ns/credentials/v2", "https://example.com/extra/v1"}
+
+	if err := NewSuite().Verify(withSuffix, pub); err != nil {
+		t.Fatalf("step 4.1 permits a longer @context with the same prefix, but Verify refused: %v", err)
+	}
+
+	changedPrefix := map[string]any{}
+	for k, v := range signed {
+		changedPrefix[k] = v
+	}
+	changedPrefix[keyContext] = []any{"https://attacker.example/evil/v1"}
+
+	if err := NewSuite().Verify(changedPrefix, pub); err == nil {
+		t.Fatal("step 4.1 requires the proof's values first, but Verify accepted a replaced @context")
+	}
+}

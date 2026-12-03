@@ -302,7 +302,19 @@ func validateContext(docWithoutProof, proofConfig map[string]any) error {
 	if !contextStartsWith(docCtx, proofCtx) {
 		return fmt.Errorf("document @context does not start with proof @context values")
 	}
-	// Set unsecuredDocument.@context equal to proofOptions.@context
+	// W3C vc-di-eddsa 3.3.2 Verify Proof, step 4.2: set unsecuredDocument's
+	// @context equal to the proof options' @context, after step 4.1 has
+	// checked that the document's starts with all of the proof's values in
+	// the same order.
+	//
+	// A consequence that reads like a defect and is not: entries appended
+	// after the proof's own pass the prefix check and are then dropped here,
+	// before the document is hashed, so a document whose @context has grown
+	// since signing still verifies and the returned document carries the
+	// proof's @context rather than the grown one. That is the algorithm as
+	// specified, and the W3C vectors depend on it. It applies only when the
+	// proof carries an @context at all; without one this step is skipped and
+	// an appended entry breaks verification, as it is then part of the hash.
 	docWithoutProof[keyContext] = proofCtx
 	return nil
 }

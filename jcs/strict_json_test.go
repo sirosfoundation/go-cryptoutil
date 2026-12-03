@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	encjson "encoding/json"
+	"reflect"
 
 	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
@@ -430,4 +431,50 @@ func TestContextHandlingFollowsTheSpecifiedVerifySteps(t *testing.T) {
 	if err := NewSuite().Verify(changedPrefix, pub); err == nil {
 		t.Fatal("step 4.1 requires the proof's values first, but Verify accepted a replaced @context")
 	}
+}
+
+// Where the strictness applies, and where it does not. A document handed in
+// as a map is not re-encoded on the way in, and step 4.2 drops any @context
+// beyond the proof's before the document is hashed, so malformed content in
+// that discarded suffix is never inspected. Content in the signed region is,
+// and the caller's own map is left alone either way.
+func TestStrictnessAppliesToTheSignedRegion(t *testing.T) {
+	pub, priv := strictKeys(t)
+	signed, err := NewSuite().Sign(
+		map[string]any{keyContext: []any{"https://www.w3.org/ns/credentials/v2"}, "hello": "world"},
+		priv, strictOpts())
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+
+	copyOf := func(m map[string]any) map[string]any {
+		out := map[string]any{}
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
+	}
+	malformed := string([]byte{0x66, 0xff, 0x6f})
+
+	t.Run("discarded @context suffix is not inspected", func(t *testing.T) {
+		doc := copyOf(signed)
+		suffix := []any{"https://www.w3.org/ns/credentials/v2", malformed}
+		doc[keyContext] = suffix
+
+		if err := NewSuite().Verify(doc, pub); err != nil {
+			t.Fatalf("Verify refused over a suffix the specification discards: %v", err)
+		}
+		if got := doc[keyContext]; !reflect.DeepEqual(got, suffix) {
+			t.Fatalf("Verify altered the caller's document: @context is now %v", got)
+		}
+	})
+
+	t.Run("the signed region is inspected", func(t *testing.T) {
+		doc := copyOf(signed)
+		doc["hello"] = malformed
+
+		if err := NewSuite().Verify(doc, pub); err == nil {
+			t.Fatal("Verify accepted malformed UTF-8 in the signed region")
+		}
+	})
 }

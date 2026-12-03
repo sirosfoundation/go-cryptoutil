@@ -264,9 +264,18 @@ func validateAndDecodeProof(proof map[string]any) ([]byte, error) {
 		return nil, fmt.Errorf("proof is missing proofValue")
 	}
 
-	_, signatureBytes, err := multibase.Decode(proofValue)
+	encoding, signatureBytes, err := multibase.Decode(proofValue)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode proofValue: %w", err)
+	}
+
+	// eddsa-jcs-2022 fixes the proofValue encoding at base58-btc, which is
+	// what Sign emits and what the specification's own vectors carry.
+	// multibase.Decode accepts every encoding it knows, so without this a
+	// signature re-encoded as base64 or base16 verifies here and is refused
+	// by a conforming verifier, and one signature gains many spellings.
+	if encoding != multibase.Base58BTC {
+		return nil, fmt.Errorf("proofValue is multibase %q, but %s requires base58-btc", string(rune(encoding)), CryptosuiteEdDSAJCS2022)
 	}
 
 	if len(signatureBytes) != ed25519.SignatureSize {

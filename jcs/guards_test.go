@@ -8,6 +8,8 @@ import (
 	"crypto/rand"
 	"strings"
 	"testing"
+
+	"github.com/multiformats/go-multibase"
 )
 
 func testKeys(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
@@ -147,5 +149,59 @@ func TestATypedInlineContextSurvivesItsOwnRoundTrip(t *testing.T) {
 	}
 	if err := NewSuite().Verify(signed, pub); err != nil {
 		t.Fatalf("Verify rejected the document it just signed: %v", err)
+	}
+}
+
+// eddsa-jcs-2022 fixes proofValue at base58-btc, and the W3C vectors carry
+// it. multibase.Decode accepts every encoding it knows, so the encoding it
+// reports has to be checked or one signature gains many valid spellings and
+// a conforming verifier refuses what this one accepts.
+func TestVerifyRefusesAProofValueThatIsNotBase58BTC(t *testing.T) {
+	pub, priv := testKeys(t)
+	signed, err := NewSuite().Sign(map[string]any{"hello": "world"}, priv, signOpts())
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if err := NewSuite().Verify(signed, pub); err != nil {
+		t.Fatalf("Verify rejected the document it just signed: %v", err)
+	}
+
+	proof, ok := signed[keyProof].(map[string]any)
+	if !ok {
+		t.Fatalf("proof is %T, want map[string]any", signed[keyProof])
+	}
+	encoding, sig, err := multibase.Decode(proof[keyProofValue].(string))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if encoding != multibase.Base58BTC {
+		t.Fatalf("Sign emitted multibase %q, want base58-btc", string(rune(encoding)))
+	}
+
+	for name, enc := range map[string]multibase.Encoding{
+		"base64url": multibase.Base64url,
+		"base16":    multibase.Base16,
+		"base32":    multibase.Base32,
+	} {
+		t.Run(name, func(t *testing.T) {
+			reencoded, err := multibase.Encode(enc, sig)
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			altered := map[string]any{}
+			for k, v := range signed {
+				altered[k] = v
+			}
+			altProof := map[string]any{}
+			for k, v := range proof {
+				altProof[k] = v
+			}
+			altProof[keyProofValue] = reencoded
+			altered[keyProof] = altProof
+
+			if err := NewSuite().Verify(altered, pub); err == nil {
+				t.Fatalf("Verify accepted a proofValue re-encoded as %s", name)
+			}
+		})
 	}
 }

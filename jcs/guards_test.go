@@ -93,3 +93,48 @@ func TestANullContextEntrySurvivesItsOwnRoundTrip(t *testing.T) {
 		t.Fatalf("Verify rejected the document it just signed: %v", err)
 	}
 }
+
+// A proof over "@context": null used to normalize to a zero-length prefix
+// that every document context starts with, and validateContext then wrote
+// null back over the document's context before hashing. So a document whose
+// context had been replaced wholesale still verified under the old proof.
+func TestAReplacedContextDoesNotVerifyAgainstANullContextProof(t *testing.T) {
+	pub, priv := testKeys(t)
+
+	signed, err := NewSuite().Sign(map[string]any{"@context": nil, "hello": "world"}, priv, signOpts())
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if err := NewSuite().Verify(signed, pub); err != nil {
+		t.Fatalf("Verify rejected the document it just signed: %v", err)
+	}
+
+	altered := map[string]any{}
+	for k, v := range signed {
+		altered[k] = v
+	}
+	altered[keyContext] = []any{"https://attacker.example/evil/v1"}
+
+	if err := NewSuite().Verify(altered, pub); err == nil {
+		t.Fatal("Verify accepted a document whose @context was replaced after signing")
+	}
+}
+
+// toMap returns a map[string]any unchanged, so an inline context the caller
+// wrote as map[string]string reaches verification with that concrete type.
+// Asserting map[string]any on it rejected a document nobody had altered.
+func TestATypedInlineContextSurvivesItsOwnRoundTrip(t *testing.T) {
+	pub, priv := testKeys(t)
+	doc := map[string]any{
+		"@context": []any{map[string]string{"@vocab": "https://example.com/"}},
+		"hello":    "world",
+	}
+
+	signed, err := NewSuite().Sign(doc, priv, signOpts())
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if err := NewSuite().Verify(signed, pub); err != nil {
+		t.Fatalf("Verify rejected the document it just signed: %v", err)
+	}
+}

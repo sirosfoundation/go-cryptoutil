@@ -397,6 +397,14 @@ func getString(m map[string]any, key string) (string, bool) {
 // contextStartsWith checks if docCtx starts with proofCtx values in the same order.
 // This implements the W3C eddsa-jcs-2022 spec Section 3.3.2 step 4.1.
 func contextStartsWith(docCtx, proofCtx any) bool {
+	// An explicit JSON null is a context value in its own right, not an empty
+	// prefix. Without this, a proof over "@context": null normalizes to a
+	// zero-length prefix that every document context starts with, and
+	// validateContext then overwrites the document's context with null before
+	// hashing - so a document whose context was replaced still verifies.
+	if docCtx == nil || proofCtx == nil {
+		return docCtx == nil && proofCtx == nil
+	}
 	// Normalize both to slices for comparison
 	docSlice := normalizeContext(docCtx)
 	proofSlice := normalizeContext(proofCtx)
@@ -441,23 +449,15 @@ func contextValuesEqual(a, b any) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	// For strings, direct comparison
-	if aStr, ok := a.(string); ok {
-		if bStr, ok := b.(string); ok {
-			return aStr == bStr
-		}
+	// Compare each value's canonical JSON, so two contexts that serialize
+	// identically are equal whatever their concrete Go types. A document the
+	// caller built by hand can carry an inline context as map[string]string
+	// inside a map[string]any, which toMap preserves and Sign accepts; a
+	// comparison that asserted map[string]any rejected it on verification.
+	aJSON, errA := Canonicalize(a)
+	bJSON, errB := Canonicalize(b)
+	if errA != nil || errB != nil {
 		return false
 	}
-	// For objects (maps), compare JSON representation
-	if aMap, ok := a.(map[string]any); ok {
-		if bMap, ok := b.(map[string]any); ok {
-			aJSON, err1 := json.Marshal(aMap)
-			bJSON, err2 := json.Marshal(bMap)
-			if err1 != nil || err2 != nil {
-				return false
-			}
-			return string(aJSON) == string(bJSON)
-		}
-	}
-	return false
+	return string(aJSON) == string(bJSON)
 }

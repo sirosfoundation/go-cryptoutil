@@ -356,13 +356,33 @@ var strictMarshalOptions = jsonv2.JoinOptions(
 // marshalStrict encodes a value the way a signature over it requires:
 // refusing what JCS cannot represent faithfully, rather than altering it.
 //
-// encoding/json replaces invalid UTF-8 with U+FFFD and keeps the last of a
-// repeated member name. Either transformation means the bytes that get
-// signed no longer determine the document that was signed, so two different
-// documents can share one signature. RFC 8785 prohibits both. The
-// experimental encoder refuses both, nested members included.
+// The bytes always come from encoding/json, the library that produced every
+// signature this package has ever made, so no document's canonical form can
+// move. The strict encoder runs beside it purely as a validator, and its
+// output is discarded. It can therefore only cause a refusal; it can never
+// produce a different signature.
+//
+// That division matters more than it looks. The experimental library's v1
+// options reproduce its OWN v1 API, not the standard library's types: on a
+// build without the jsonv2 experiment it encodes an encoding/json.Number as
+// a quoted string, so a caller using Decoder.UseNumber would have signed
+// {"n":"3"} where every earlier signature covered {"n":3}. Taking the bytes
+// from encoding/json makes that class of difference unreachable instead of
+// leaving it to be enumerated.
+//
+// What the validator catches is what RFC 8785 prohibits and encoding/json
+// silently repairs: invalid UTF-8, which it replaces with U+FFFD, and a
+// repeated member name, of which it keeps the last. Either means the signed
+// bytes no longer determine the document that was signed.
 func marshalStrict(data any) ([]byte, error) {
-	return jsonv2.Marshal(data, strictMarshalOptions)
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := jsonv2.Marshal(data, strictMarshalOptions); err != nil {
+		return nil, err
+	}
+	return encoded, nil
 }
 
 // Canonicalize applies JSON Canonicalization Scheme (RFC 8785) to the input.

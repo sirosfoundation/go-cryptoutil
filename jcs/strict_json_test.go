@@ -177,12 +177,13 @@ func TestVerifyRefusesADuplicateMemberUnderAValidProof(t *testing.T) {
 // encoding/json and this encoder must agree byte for byte on everything but
 // the two refusals, or a document signed before the change stops verifying.
 //
-// One exception is deliberately left out of these cases: struct tags that
-// only the experimental library defines, format: and embed. Go 1.26's
-// encoding/json ignores them as unknown options while this encoder acts on
-// them, so the two disagree on a struct carrying one. The package doc records
-// it; nothing signed here carries such a tag, because on the standard library
-// they are dead text.
+// Since the bytes come from encoding/json itself, equality here is close to
+// a tautology - which is the point. These cases exist so that a change which
+// reintroduces a second encoder on the producing path fails loudly.
+//
+// json.Number earns its place among them: the experimental library encodes
+// the standard library's type as a quoted string, so this case fails the
+// moment the bytes stop coming from encoding/json.
 // omitempty on a false or zero field, a [N]byte array and a nil slice are
 // each a place where the experimental encoder's own defaults differ.
 func TestStrictMarshalMatchesEncodingJSON(t *testing.T) {
@@ -198,10 +199,15 @@ func TestStrictMarshalMatchesEncodingJSON(t *testing.T) {
 	}
 
 	for name, v := range map[string]any{
-		"struct":  doc{Name: "x", Digest: [4]byte{1, 2, 3, 4}, Raw: []byte{5, 6}},
-		"map":     map[string]any{"html": "<a>&amp;</a>", "uni": "héllo ☃", "n": 1.5, "nil": nil},
-		"nested":  map[string]any{"o": map[string]any{"b": []any{1, "two", nil}, "a": true}},
-		"strings": map[string]any{"esc": "line\nbreak\ttab\"quote\\"},
+		"struct":      doc{Name: "x", Digest: [4]byte{1, 2, 3, 4}, Raw: []byte{5, 6}},
+		"map":         map[string]any{"html": "<a>&amp;</a>", "uni": "héllo ☃", "n": 1.5, "nil": nil},
+		"nested":      map[string]any{"o": map[string]any{"b": []any{1, "two", nil}, "a": true}},
+		"strings":     map[string]any{"esc": "line\nbreak\ttab\"quote\\"},
+		"json.Number": map[string]any{"n": encjson.Number("3"), "f": encjson.Number("1.5")},
+		"embed tag": struct {
+			Name  string         `json:"name"`
+			Extra map[string]any `json:",embed"`
+		}{Name: "x", Extra: map[string]any{"k": "v"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Outcome, not just output: where encoding/json refuses a value,
@@ -217,5 +223,25 @@ func TestStrictMarshalMatchesEncodingJSON(t *testing.T) {
 				t.Fatalf("marshalStrict wrote\n  %s\nencoding/json wrote\n  %s", got, want)
 			}
 		})
+	}
+}
+
+// The one case where the validator is stricter than encoding/json, pinned so
+// it stays a refusal and never becomes a quiet difference in bytes.
+//
+// A format: tag is understood by the validating encoder and ignored as an
+// unknown option by Go 1.26's encoding/json, which would have encoded the
+// field as base64. Rather than sign a value the validator objects to, this
+// refuses it. That is fail-closed, and it costs nothing in practice: on the
+// standard library the tag is dead text, and no document type in these repos
+// carries one. A type that adopted it would have to stop before relying on a
+// signature made either side of this change.
+func TestStrictMarshalRefusesAFormatTagEncodingJSONWouldIgnore(t *testing.T) {
+	v := struct {
+		Data []byte `json:"data,format:array"`
+	}{Data: []byte{1, 2}}
+
+	if _, err := marshalStrict(v); err == nil {
+		t.Fatal("marshalStrict encoded a struct carrying a format: tag")
 	}
 }

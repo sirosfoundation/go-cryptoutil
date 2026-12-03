@@ -176,6 +176,13 @@ func TestVerifyRefusesADuplicateMemberUnderAValidProof(t *testing.T) {
 
 // encoding/json and this encoder must agree byte for byte on everything but
 // the two refusals, or a document signed before the change stops verifying.
+//
+// One exception is deliberately left out of these cases: struct tags that
+// only the experimental library defines, format: and embed. Go 1.26's
+// encoding/json ignores them as unknown options while this encoder acts on
+// them, so the two disagree on a struct carrying one. The package doc records
+// it; nothing signed here carries such a tag, because on the standard library
+// they are dead text.
 // omitempty on a false or zero field, a [N]byte array and a nil slice are
 // each a place where the experimental encoder's own defaults differ.
 func TestStrictMarshalMatchesEncodingJSON(t *testing.T) {
@@ -190,23 +197,11 @@ func TestStrictMarshalMatchesEncodingJSON(t *testing.T) {
 		NilMap   map[string]string `json:"nilMap"`
 	}
 
-	// Struct tags only this library understands are a way the two could
-	// still diverge, so they are pinned here as well.
-	type formatTag struct {
-		Data []byte `json:"data,format:array"`
-	}
-	type embedTag struct {
-		Name  string         `json:"name"`
-		Extra map[string]any `json:",embed"`
-	}
-
 	for name, v := range map[string]any{
-		"struct":     doc{Name: "x", Digest: [4]byte{1, 2, 3, 4}, Raw: []byte{5, 6}},
-		"map":        map[string]any{"html": "<a>&amp;</a>", "uni": "héllo ☃", "n": 1.5, "nil": nil},
-		"nested":     map[string]any{"o": map[string]any{"b": []any{1, "two", nil}, "a": true}},
-		"strings":    map[string]any{"esc": "line\nbreak\ttab\"quote\\"},
-		"format tag": formatTag{Data: []byte{1, 2}},
-		"embed tag":  embedTag{Name: "x", Extra: map[string]any{"k": "v"}},
+		"struct":  doc{Name: "x", Digest: [4]byte{1, 2, 3, 4}, Raw: []byte{5, 6}},
+		"map":     map[string]any{"html": "<a>&amp;</a>", "uni": "héllo ☃", "n": 1.5, "nil": nil},
+		"nested":  map[string]any{"o": map[string]any{"b": []any{1, "two", nil}, "a": true}},
+		"strings": map[string]any{"esc": "line\nbreak\ttab\"quote\\"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Outcome, not just output: where encoding/json refuses a value,

@@ -332,6 +332,14 @@ func verifySignature(docWithoutProof, proofConfig map[string]any, signatureBytes
 // strictMarshalOptions is encoding/json's own behaviour, minus exactly the
 // two repairs RFC 8785 prohibits.
 //
+// One difference remains and cannot be configured away: struct tags that
+// only the experimental library defines, format: and embed. Go 1.26's
+// encoding/json ignores them as unknown options, while this encoder acts on
+// them, so a struct carrying one encodes differently or is refused. On the
+// standard library those tags are dead text, so nothing that was signed
+// through this package can have depended on them, but a document type that
+// adopts one would not round-trip a signature made before this change.
+//
 // Taking the v1 options wholesale rather than naming individual differences
 // is deliberate. The encoders disagree in more places than are easy to
 // enumerate - omitempty keeps a false or zero field, a [N]byte array

@@ -23,6 +23,7 @@ import (
 
 	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
+	jsonv1 "github.com/go-json-experiment/json/v1"
 	"github.com/multiformats/go-multibase"
 )
 
@@ -328,13 +329,20 @@ func verifySignature(docWithoutProof, proofConfig map[string]any, signatureBytes
 	return nil
 }
 
-// strictMarshalOptions holds the experimental encoder to encoding/json's
-// output for the two values where the two disagree: both write a nil slice
-// or a nil map as null. Without them a document carrying either would hash
-// differently than it did before, which would invalidate its signature.
+// strictMarshalOptions is encoding/json's own behaviour, minus exactly the
+// two repairs RFC 8785 prohibits.
+//
+// Taking the v1 options wholesale rather than naming individual differences
+// is deliberate. The encoders disagree in more places than are easy to
+// enumerate - omitempty keeps a false or zero field, a [N]byte array
+// encodes as base64 rather than a list of numbers, a nil slice encodes as
+// [] - and every one of those changes the bytes a signature covers, so a
+// document signed before the change would stop verifying. Starting from v1
+// means a difference nobody thought of cannot alter an existing signature.
 var strictMarshalOptions = jsonv2.JoinOptions(
-	jsonv2.FormatNilSliceAsNull(true),
-	jsonv2.FormatNilMapAsNull(true),
+	jsonv1.DefaultOptionsV1(),
+	jsontext.AllowInvalidUTF8(false),
+	jsontext.AllowDuplicateNames(false),
 )
 
 // marshalStrict encodes a value the way a signature over it requires:

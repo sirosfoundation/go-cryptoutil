@@ -4,6 +4,7 @@
 package jcs
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	encjson "encoding/json"
@@ -86,8 +87,8 @@ func TestVerifyRefusesInvalidUTF8StandingInForAReplacementCharacter(t *testing.T
 
 // encoding/json kept the last of a repeated member name, so a document that
 // another parser reads as role=admin was signed and verified as role=reader.
-func TestRefusesDuplicateMemberNames(t *testing.T) {
-	pub, priv := strictKeys(t)
+func TestSignRefusesDuplicateMemberNames(t *testing.T) {
+	_, priv := strictKeys(t)
 
 	for name, raw := range map[string]string{
 		"top level":           `{"role":"admin","role":"reader"}`,
@@ -95,12 +96,8 @@ func TestRefusesDuplicateMemberNames(t *testing.T) {
 		"in an array element": `{"list":[{"role":"admin","role":"reader"}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			doc := encjson.RawMessage(raw)
-			if _, err := NewSuite().Sign(doc, priv, strictOpts()); err == nil {
+			if _, err := NewSuite().Sign(encjson.RawMessage(raw), priv, strictOpts()); err == nil {
 				t.Fatal("Sign accepted a document with a duplicate member name")
-			}
-			if err := NewSuite().Verify(doc, pub); err == nil {
-				t.Fatal("Verify accepted a document with a duplicate member name")
 			}
 		})
 	}
@@ -141,6 +138,75 @@ func TestANilSliceStillEncodesAsNull(t *testing.T) {
 			}
 			if !isJSONNull(v) {
 				t.Fatal("isJSONNull said a nil value is not null")
+			}
+		})
+	}
+}
+
+// The attack the collapsing decoder allowed, with a real proof over it: a
+// document is signed as role=reader, then the raw JSON is re-sent with an
+// earlier role=admin member. encoding/json kept the last value, so the
+// document still verified here while a parser that keeps the first read
+// role=admin under the same signature.
+func TestVerifyRefusesADuplicateMemberUnderAValidProof(t *testing.T) {
+	pub, priv := strictKeys(t)
+
+	signed, err := NewSuite().Sign(map[string]any{"role": "reader"}, priv, strictOpts())
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if err := NewSuite().Verify(signed, pub); err != nil {
+		t.Fatalf("Verify rejected the document it just signed: %v", err)
+	}
+
+	body, err := encjson.Marshal(signed)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if !bytes.HasPrefix(body, []byte("{")) {
+		t.Fatalf("signed document marshalled as %s", body)
+	}
+	// An earlier role=admin, so the last value is still the signed one.
+	withDuplicate := append([]byte(`{"role":"admin",`), body[1:]...)
+
+	if err := NewSuite().Verify(encjson.RawMessage(withDuplicate), pub); err == nil {
+		t.Fatal("Verify accepted a duplicate member name under a signature made over the later value")
+	}
+}
+
+// encoding/json and this encoder must agree byte for byte on everything but
+// the two refusals, or a document signed before the change stops verifying.
+// omitempty on a false or zero field, a [N]byte array and a nil slice are
+// each a place where the experimental encoder's own defaults differ.
+func TestStrictMarshalMatchesEncodingJSON(t *testing.T) {
+	type doc struct {
+		Name     string            `json:"name"`
+		Portable bool              `json:"portable,omitempty"`
+		Count    int               `json:"count,omitempty"`
+		Tags     []string          `json:"tags,omitempty"`
+		Digest   [4]byte           `json:"digest"`
+		Raw      []byte            `json:"raw"`
+		NilSlice []string          `json:"nilSlice"`
+		NilMap   map[string]string `json:"nilMap"`
+	}
+
+	for name, v := range map[string]any{
+		"struct":  doc{Name: "x", Digest: [4]byte{1, 2, 3, 4}, Raw: []byte{5, 6}},
+		"map":     map[string]any{"html": "<a>&amp;</a>", "uni": "héllo ☃", "n": 1.5, "nil": nil},
+		"nested":  map[string]any{"o": map[string]any{"b": []any{1, "two", nil}, "a": true}},
+		"strings": map[string]any{"esc": "line\nbreak\ttab\"quote\\"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			want, err := encjson.Marshal(v)
+			if err != nil {
+				t.Fatalf("encoding/json: %v", err)
+			}
+			got, err := marshalStrict(v)
+			if err != nil {
+				t.Fatalf("marshalStrict: %v", err)
+			}
+			if string(got) != string(want) {
+				t.Fatalf("marshalStrict wrote\n  %s\nencoding/json wrote\n  %s", got, want)
 			}
 		})
 	}

@@ -405,15 +405,26 @@ func marshalStrict(data any) ([]byte, error) {
 	// MarshalJSON then MarshalText, while this one prefers MarshalJSONTo, so
 	// a type implementing MarshalText and MarshalJSONTo is read differently
 	// by each. A marshaler that answers differently on each call splits them
-	// too. In those cases input that encoding/json repaired on the way into
+	// too. Both are specific to a standard library that predates the v2
+	// implementation: from Go 1.27 encoding/json IS that implementation,
+	// the two agree on which method to call, and the split does not arise.
+	// In those cases input that encoding/json repaired on the way into
 	// the bytes - invalid UTF-8 becoming U+FFFD - is not refused.
 	//
-	// What that does and does not cost: the bytes remain well formed, so a
-	// verifier is never fooled by it. Verification canonicalizes the
-	// document it was handed, and the bytes check applies there too. The
-	// residue only lets a signer sign bytes whose Go-side meaning differs
-	// from their JSON, using a type it supplied to itself. Closing it would
-	// mean taking parsed JSON rather than any, which is an interface change,
+	// What it costs is bounded by what the caller hands in, on both sides.
+	// A document parsed from JSON holds no marshalers, so nothing in it can
+	// split the two libraries: for bytes off the wire, which is how a
+	// verifier normally receives one, the guarantee above is the whole
+	// story. A document built from Go values is a different matter, and
+	// verification is not exempt. Sign {"k":"a\uFFFDb"}, then hand Verify
+	// the same document with that value replaced by a type the libraries
+	// read differently, and the signature still checks out, because the
+	// document really does canonicalize to the signed bytes. An application
+	// that verifies such a value and then re-serializes it with the other
+	// library acts on content it did not verify.
+	//
+	// Closing that means taking parsed JSON rather than any, so no
+	// caller-supplied marshaler is in the loop. It is an interface change,
 	// not a validation one.
 	if _, err := jsonv2.Marshal(data, strictMarshalOptions); err != nil {
 		return nil, err

@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	encjson "encoding/json"
 
+	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
 	"testing"
 )
@@ -315,6 +316,18 @@ func TestRefusesInvalidUTF8TheBytesCannotShow(t *testing.T) {
 	})
 }
 
+// librariesSplitOn reports whether encoding/json and the validating library
+// read a value differently. They do on a standard library that predates the
+// v2 implementation, which prefers MarshalText where the validator prefers
+// MarshalJSONTo; from Go 1.27 the standard library IS that implementation,
+// the two agree, and the limitation below does not arise.
+func librariesSplitOn(t *testing.T, v any) bool {
+	t.Helper()
+	a, errA := encjson.Marshal(v)
+	b, errB := jsonv2.Marshal(v, strictMarshalOptions)
+	return (errA == nil) != (errB == nil) || string(a) != string(b)
+}
+
 // encoding/json prefers MarshalText here; this package's validator prefers
 // MarshalJSONTo. A type implementing both is therefore read differently by
 // each, with no non-determinism involved, and the repaired UTF-8 is not
@@ -332,9 +345,12 @@ func TestSignedBytesStayWellFormedWhenTheLibrariesDisagree(t *testing.T) {
 	pub, priv := strictKeys(t)
 	doc := map[string]any{"k": splitBrainMarshaler{}}
 
+	if !librariesSplitOn(t, splitBrainMarshaler{}) {
+		t.Skip("this toolchain's encoding/json agrees with the validator; nothing to pin")
+	}
 	encoded, err := marshalStrict(doc)
 	if err != nil {
-		t.Skip("the libraries agree on this type here; nothing to pin")
+		t.Fatalf("marshalStrict: %v", err)
 	}
 	if err := validateStrictBytes(encoded); err != nil {
 		t.Fatalf("signed bytes are not well formed: %v", err)
@@ -346,5 +362,33 @@ func TestSignedBytesStayWellFormedWhenTheLibrariesDisagree(t *testing.T) {
 	}
 	if err := NewSuite().Verify(signed, pub); err != nil {
 		t.Fatalf("Verify rejected the document it just signed: %v", err)
+	}
+}
+
+// Verification inherits the same residue when the caller builds the
+// document from Go values rather than parsing it: a value the two libraries
+// read differently can stand in for the U+FFFD the signature covered,
+// because the substituted document really does canonicalize to the signed
+// bytes. Pinned so the claim in the package doc stays true - if this ever
+// starts failing, the limitation has been closed and the doc needs updating.
+func TestVerifyInheritsTheResidueForCallerBuiltValues(t *testing.T) {
+	if !librariesSplitOn(t, splitBrainMarshaler{}) {
+		t.Skip("this toolchain's encoding/json agrees with the validator; the residue does not arise")
+	}
+	pub, priv := strictKeys(t)
+
+	signed, err := NewSuite().Sign(map[string]any{"k": "a�b"}, priv, strictOpts())
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+
+	swapped := map[string]any{}
+	for k, v := range signed {
+		swapped[k] = v
+	}
+	swapped["k"] = splitBrainMarshaler{}
+
+	if err := NewSuite().Verify(swapped, pub); err != nil {
+		t.Fatalf("Verify refused the substitution, so the documented limitation no longer holds: %v", err)
 	}
 }

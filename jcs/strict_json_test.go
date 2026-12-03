@@ -245,3 +245,47 @@ func TestStrictMarshalRefusesAFormatTagEncodingJSONWouldIgnore(t *testing.T) {
 		t.Fatal("marshalStrict encoded a struct carrying a format: tag")
 	}
 }
+
+// A MarshalJSON method may answer differently each time it is called, and
+// encoding/json passes whatever it returns through untouched. Validating a
+// second serialization rather than the bytes being signed lets such a type
+// hand duplicates to the signature and a clean object to the validator.
+type statefulMarshaler struct{ calls *int }
+
+func (s statefulMarshaler) MarshalJSON() ([]byte, error) {
+	*s.calls++
+	if *s.calls == 1 {
+		return []byte(`{"role":"admin","role":"reader"}`), nil
+	}
+	return []byte(`{"role":"reader"}`), nil
+}
+
+func TestRefusesWhatAStatefulMarshalerHandsTheSignature(t *testing.T) {
+	calls := 0
+	if _, err := marshalStrict(statefulMarshaler{calls: &calls}); err == nil {
+		t.Fatal("marshalStrict returned bytes holding a duplicate member name")
+	}
+	if calls == 0 {
+		t.Fatal("MarshalJSON was never called, so this proves nothing")
+	}
+}
+
+// encoding/json does not repair what a MarshalJSON method returns, so these
+// reach the signed bytes directly and have to be caught in them.
+type rawMarshaler struct{ body string }
+
+func (r rawMarshaler) MarshalJSON() ([]byte, error) { return []byte(r.body), nil }
+
+func TestRefusesRawMarshalerOutputThatJCSProhibits(t *testing.T) {
+	for name, body := range map[string]string{
+		"duplicate member": `{"role":"admin","role":"reader"}`,
+		"nested duplicate": `{"o":{"x":1,"x":2}}`,
+		"invalid UTF-8":    "{\"k\":\"a\xffb\"}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := marshalStrict(rawMarshaler{body: body}); err == nil {
+				t.Fatalf("marshalStrict accepted %s from a MarshalJSON method", name)
+			}
+		})
+	}
+}

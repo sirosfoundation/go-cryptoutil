@@ -15,6 +15,7 @@
 package jcs
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
@@ -379,10 +380,30 @@ func marshalStrict(data any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Validate the bytes being returned, not another serialization of the
+	// value. A MarshalJSON method is free to answer differently each time it
+	// is called, and encoding/json passes its output through untouched, so a
+	// stateful one can hand duplicates or invalid UTF-8 to the signature and
+	// a clean object to anything that marshals a second time.
+	if err := validateStrictBytes(encoded); err != nil {
+		return nil, err
+	}
+	// The value as well, because the one thing the bytes cannot show is a
+	// plain Go string holding invalid UTF-8: encoding/json has already
+	// replaced it with U+FFFD by the time they exist.
 	if _, err := jsonv2.Marshal(data, strictMarshalOptions); err != nil {
 		return nil, err
 	}
 	return encoded, nil
+}
+
+// validateStrictBytes refuses JSON that RFC 8785 prohibits: a repeated
+// member name at any depth, or invalid UTF-8. It works on a copy, since
+// canonicalizing rewrites the value in place and the caller keeps the
+// original bytes.
+func validateStrictBytes(encoded []byte) error {
+	value := jsontext.Value(bytes.Clone(encoded))
+	return value.Canonicalize()
 }
 
 // Canonicalize applies JSON Canonicalization Scheme (RFC 8785) to the input.

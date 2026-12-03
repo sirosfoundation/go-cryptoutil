@@ -19,6 +19,10 @@ test: ## Run all tests
 test-brainpool: ## Run brainpool plugin tests
 	cd brainpool && go test -v -race ./...
 
+.PHONY: test-jcs
+test-jcs: ## Run jcs cryptosuite tests
+	cd jcs && go test -v -race ./...
+
 .PHONY: test-ecparams
 test-ecparams: ## Run ecparams plugin tests
 	cd ecparams && go test -v -race ./...

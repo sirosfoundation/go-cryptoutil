@@ -90,16 +90,31 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 }
 
 // Algorithm returns the JWS algorithm name for this key (e.g. "ES256", "RS256").
+//
+// For EC keys the algorithm follows the curve's named identity — P-256
+// (secp256r1) → "ES256", P-384 (secp384r1) → "ES384", P-521 (secp521r1) →
+// "ES512" — never its bit size. Any other curve (a Brainpool curve, should
+// parseCurve ever accept one, or a curve with no name at all) has no JWS
+// algorithm, so the method refuses by returning "", exactly like the
+// unsupported-key-type case. Callers must treat "" as a refusal, not as a
+// default.
 func (s *Signer) Algorithm() string {
 	switch pub := s.publicKey.(type) {
 	case *ecdsa.PublicKey:
-		switch pub.Curve.Params().BitSize {
-		case 384:
+		if pub.Curve == nil {
+			return ""
+		}
+		switch pub.Curve.Params().Name {
+		case "P-256": // secp256r1
+			return "ES256"
+		case "P-384": // secp384r1
 			return "ES384"
-		case 521:
+		case "P-521": // secp521r1
 			return "ES512"
 		default:
-			return "ES256"
+			// An unnamed curve has no JWS algorithm. Refuse rather than
+			// guess one from the bit size.
+			return ""
 		}
 	case *rsa.PublicKey:
 		bits := pub.N.BitLen()

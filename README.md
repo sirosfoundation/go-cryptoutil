@@ -34,6 +34,9 @@ Zero external dependencies. Provides:
   JWS, XML-DSIG, and COSE algorithm identifiers.
 - **`keyutil.go`** — Extensible private key parsing (PKCS#8, EC, PKCS#1) plus
   key type inspection helpers.
+- **`jwk.go`** — Public-key JWKs: RFC 7638 thumbprints, key matching and
+  conversion to and from Go keys for EC, RSA, OKP (Ed25519, Ed448) and AKP
+  (ML-DSA, RFC 9964; the typed conversion needs Go 1.27 for `crypto/mldsa`).
 
 ### Brainpool Plugin (`go-cryptoutil/brainpool`)
 
@@ -189,6 +192,7 @@ go-cryptoutil/           Core module (zero deps)
 ├── ecdsa.go             ECDSA raw↔ASN.1 conversion
 ├── algorithms.go        Cross-protocol algorithm registry
 ├── keyutil.go           Extensible key parsing + helpers
+├── jwk.go               JWK thumbprints, matching, key conversion
 ├── brainpool/           Plugin submodule
 │   └── brainpool.go     Brainpool P256r1/P384r1/P512r1 support
 └── ecparams/            Plugin submodule

@@ -97,7 +97,9 @@ func oidParam(t *testing.T, oid asn1.ObjectIdentifier) asn1.RawValue {
 func uncompressed(c bpCurve, pub *ecdsa.PublicKey) []byte {
 	b := make([]byte, 1+2*c.size)
 	b[0] = 4
+	//nolint:staticcheck // SA1019: the test asserts on the raw coordinates themselves.
 	pub.X.FillBytes(b[1 : 1+c.size])
+	//nolint:staticcheck // SA1019: the test asserts on the raw coordinates themselves.
 	pub.Y.FillBytes(b[1+c.size:])
 	return b
 }
@@ -111,6 +113,7 @@ func assertSameKey(t *testing.T, got any, want *ecdsa.PublicKey, name string) {
 	if pub.Curve.Params().Name != name {
 		t.Errorf("curve %q, want %q", pub.Curve.Params().Name, name)
 	}
+	//nolint:staticcheck // SA1019: the test asserts on the raw coordinates themselves.
 	if pub.X.Cmp(want.X) != 0 || pub.Y.Cmp(want.Y) != 0 {
 		t.Error("public key does not match the key the certificate was built from")
 	}
@@ -347,7 +350,7 @@ func sec1(t *testing.T, c bpCurve, key *ecdsa.PrivateKey) []byte {
 		PrivateKey    []byte
 		NamedCurveOID asn1.ObjectIdentifier `asn1:"optional,explicit,tag:0"`
 		PublicKey     asn1.BitString        `asn1:"optional,explicit,tag:1"`
-	}{1, key.D.FillBytes(make([]byte, c.size)), c.oid, asn1.BitString{Bytes: pub, BitLength: len(pub) * 8}})
+	}{1, key.D.FillBytes(make([]byte, c.size)), c.oid, asn1.BitString{Bytes: pub, BitLength: len(pub) * 8}}) //nolint:staticcheck // SA1019: SEC1 encodes the private scalar, so D is the thing being written.
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,6 +369,7 @@ func TestKeyParserEveryCurve(t *testing.T) {
 			if !ok {
 				t.Fatalf("got %T", got)
 			}
+			//nolint:staticcheck // SA1019: the test asserts on the raw coordinates themselves.
 			if priv.Curve.Params().Name != c.name || priv.D.Cmp(key.D) != 0 {
 				t.Error("parsed key differs")
 			}

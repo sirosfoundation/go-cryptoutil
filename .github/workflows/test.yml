@@ -56,7 +56,12 @@ jobs:
     - uses: actions/setup-go@v7
       with:
          go-version-file: go.mod
-    - name: golangci-lint
-      uses: golangci/golangci-lint-action@v9
-      with:
-        version: v2.10.0
+    # golangci-lint-action always runs the linter itself, and it runs
+    # it once, at the root. That lints the ROOT MODULE ONLY, because
+    # ./... does not cross a nested go.mod - brainpool, ecparams,
+    # ed448, jcs and pkcs11pool went unlinted entirely. So the binary
+    # is installed directly and run per module instead.
+    - name: install golangci-lint
+      run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.10.0
+    - name: golangci-lint, every module
+      run: ./scripts/run-module-lint.sh

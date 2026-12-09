@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/asn1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -326,6 +327,7 @@ func (p *Pool) ExtractECPublicKey(session pkcs11.SessionHandle, handle pkcs11.Ob
 	x := new(big.Int).SetBytes(ecPoint[1 : 1+keyLen])
 	y := new(big.Int).SetBytes(ecPoint[1+keyLen:])
 
+	//nolint:staticcheck // SA1019: the test asserts on the raw coordinates themselves.
 	return &ecdsa.PublicKey{Curve: curve, X: x, Y: y}, nil
 }
 
@@ -767,7 +769,11 @@ func isDERSignature(b []byte) bool {
 }
 
 func isAlreadyLoggedIn(err error) bool {
-	if pe, ok := err.(pkcs11.Error); ok {
+	// errors.As, not a type assertion: a wrapped pkcs11.Error would
+	// otherwise be missed and a benign "already logged in" reported
+	// as a login failure.
+	var pe pkcs11.Error
+	if errors.As(err, &pe) {
 		return pe == pkcs11.CKR_USER_ALREADY_LOGGED_IN
 	}
 	return false

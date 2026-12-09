@@ -17,9 +17,10 @@ import (
 	"math/big"
 
 	gematik "github.com/gematik/zero-lab/go/brainpool"
-	"github.com/sirosfoundation/go-cryptoutil"
 	"golang.org/x/crypto/cryptobyte"
 	cbasn1 "golang.org/x/crypto/cryptobyte/asn1"
+
+	"github.com/sirosfoundation/go-cryptoutil"
 )
 
 var oidECPublicKey = asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1}
@@ -156,6 +157,7 @@ func parseBrainpoolSPKI(raw []byte) (*ecdsa.PublicKey, error) {
 	}
 	x := new(big.Int).SetBytes(keyBytes[1 : 1+byteLen])
 	y := new(big.Int).SetBytes(keyBytes[1+byteLen:])
+	//nolint:staticcheck // SA1019: a non-NIST curve has no other constructor.
 	pub := &ecdsa.PublicKey{Curve: curve, X: x, Y: y}
 	// Same validation gematik's own certificate parser applies (coordinates
 	// in range, point on the curve): a key taken from a raw SPKI that no

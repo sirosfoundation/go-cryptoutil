@@ -7,11 +7,15 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/miekg/pkcs11"
 )
 
 // testConfig returns a Config for a SoftHSM test token.
@@ -154,7 +158,7 @@ func TestAcquireContextCancelled(t *testing.T) {
 		t.Fatalf("Acquire: %v", err)
 	}
 
-	// Second acquire should block and then fail on cancelled context.
+	// Second acquire should block and then fail on canceled context.
 	ctx2, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
@@ -368,6 +372,7 @@ func TestECDH(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate peer key: %v", err)
 	}
+	//nolint:staticcheck // SA1019: the test asserts on the raw coordinates themselves.
 	peerPub := elliptic.Marshal(elliptic.P256(), peerKey.PublicKey.X, peerKey.PublicKey.Y)
 
 	secret, err := pool.ECDH(ctx, KeyByID([]byte(kid)), peerPub)
@@ -447,7 +452,7 @@ func TestKeySelectorHelpers(t *testing.T) {
 func TestRawSigToASN1(t *testing.T) {
 	// 64-byte P-256 raw signature (r || s, each 32 bytes).
 	raw := make([]byte, 64)
-	raw[0] = 0x01 // r[0]
+	raw[0] = 0x01  // r[0]
 	raw[32] = 0x02 // s[0]
 
 	der, err := RawSigToASN1(raw)
@@ -515,5 +520,31 @@ func TestGenerateECKeyUnsupportedCurve(t *testing.T) {
 	_, _, err = pool.GenerateECKey(context.Background(), "P-999")
 	if err == nil {
 		t.Error("expected error for unsupported curve")
+	}
+}
+
+// isAlreadyLoggedIn must see through wrapping. A type assertion
+// returned false for a wrapped pkcs11.Error, so a benign
+// "already logged in" came back as a login failure.
+func TestIsAlreadyLoggedInSeesThroughWrapping(t *testing.T) {
+	already := pkcs11.Error(pkcs11.CKR_USER_ALREADY_LOGGED_IN)
+
+	if !isAlreadyLoggedIn(already) {
+		t.Error("a bare already-logged-in error was not recognized")
+	}
+	if !isAlreadyLoggedIn(fmt.Errorf("logging in: %w", already)) {
+		t.Error("a wrapped already-logged-in error was not recognized")
+	}
+	if !isAlreadyLoggedIn(fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", already))) {
+		t.Error("a doubly wrapped already-logged-in error was not recognized")
+	}
+
+	// Other pkcs11 errors, wrapped or not, must stay false.
+	other := pkcs11.Error(pkcs11.CKR_PIN_INCORRECT)
+	if isAlreadyLoggedIn(other) || isAlreadyLoggedIn(fmt.Errorf("x: %w", other)) {
+		t.Error("a different pkcs11 error was treated as already-logged-in")
+	}
+	if isAlreadyLoggedIn(nil) || isAlreadyLoggedIn(errors.New("plain")) {
+		t.Error("a non-pkcs11 error was treated as already-logged-in")
 	}
 }

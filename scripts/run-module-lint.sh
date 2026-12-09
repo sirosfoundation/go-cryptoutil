@@ -12,11 +12,21 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 # shellcheck source=scripts/lib-modules.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib-modules.sh"
 
+# Resolve to an ABSOLUTE path before the loop. A relative override -
+# make lint GOLINT=./bin/golangci-lint - would otherwise be
+# re-resolved against each module directory by the cd below, so the
+# root would lint and every nested module would die with "No such
+# file or directory". The old root-only target never moved, so a
+# relative path worked there.
 GOLINT=${GOLINT:-golangci-lint}
-if ! command -v "$GOLINT" >/dev/null 2>&1; then
+if ! GOLINT=$(command -v "$GOLINT"); then
     echo "golangci-lint not installed. Run: make tools" >&2
     exit 1
 fi
+case $GOLINT in
+    /*) ;;
+    *) GOLINT=$PWD/$GOLINT ;;
+esac
 
 failed=()
 while read -r m; do

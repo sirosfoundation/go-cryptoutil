@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 )
 
 // Ed448PublicKey is an Ed448 public key (RFC 8032), the 57-byte encoding that
@@ -212,6 +213,11 @@ func ParsePublicKeyJWK(jwk map[string]any) (crypto.PublicKey, error) {
 		if err != nil {
 			return nil, err
 		}
+		// RFC 7518 section 2 (Base64urlUInt): the minimum number of octets,
+		// so no leading zero; this also refuses a zero modulus.
+		if n[0] == 0 || e[0] == 0 {
+			return nil, errors.New("cryptoutil: RSA JWK n or e is not minimal-length")
+		}
 		eInt := new(big.Int).SetBytes(e)
 		if !eInt.IsInt64() || eInt.Int64() < 3 || eInt.Int64() > 1<<31-1 {
 			return nil, errors.New("cryptoutil: RSA JWK exponent out of range")
@@ -261,6 +267,10 @@ func jwkBytes(jwk map[string]any, m string, size int) ([]byte, error) {
 	s, ok := jwk[m].(string)
 	if !ok || s == "" {
 		return nil, fmt.Errorf("cryptoutil: JWK member %q is missing or not a string", m)
+	}
+	// The decoder skips CR and LF even in strict mode; a JWK member has none.
+	if strings.ContainsAny(s, "\r\n") {
+		return nil, fmt.Errorf("cryptoutil: JWK member %q contains a line break", m)
 	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
 	if err != nil {

@@ -118,18 +118,61 @@ func TestPublicKeyJWKRoundTrip(t *testing.T) {
 func TestParsePublicKeyJWKRefuses(t *testing.T) {
 	short := base64.RawURLEncoding.EncodeToString(make([]byte, Ed448PublicKeySize-1))
 	for name, jwk := range map[string]map[string]any{
-		"Ed448 short":   {"kty": "OKP", "crv": "Ed448", "x": short},
-		"Ed25519 short": {"kty": "OKP", "crv": "Ed25519", "x": short},
-		"X25519":        {"kty": "OKP", "crv": "X25519", "x": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo"},
-		"EC off curve":  {"kty": "EC", "crv": "P-256", "x": base64.RawURLEncoding.EncodeToString(make([]byte, 32)), "y": base64.RawURLEncoding.EncodeToString(make([]byte, 32))},
-		"RSA e=1":       {"kty": "RSA", "n": rfc7638N, "e": "AQ"},
-		"AKP no alg":    {"kty": "AKP", "pub": short},
-		"no kty":        {"x": short},
-		"x padded":      {"kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo="},
-		"x std base64":  {"kty": "OKP", "crv": "Ed25519", "x": strings.ReplaceAll("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", "_", "/")},
+		"Ed448 short":        {"kty": "OKP", "crv": "Ed448", "x": short},
+		"Ed25519 short":      {"kty": "OKP", "crv": "Ed25519", "x": short},
+		"X25519":             {"kty": "OKP", "crv": "X25519", "x": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo"},
+		"EC off curve":       {"kty": "EC", "crv": "P-256", "x": base64.RawURLEncoding.EncodeToString(make([]byte, 32)), "y": base64.RawURLEncoding.EncodeToString(make([]byte, 32))},
+		"RSA e=1":            {"kty": "RSA", "n": rfc7638N, "e": "AQ"},
+		"AKP no alg":         {"kty": "AKP", "pub": short},
+		"no kty":             {"x": short},
+		"unknown kty":        {"kty": "XYZ"},
+		"x with CRLF":        {"kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcv\r\nPapiMlrwIaaPcHURo"},
+		"RSA n leading zero": {"kty": "RSA", "n": "AA" + rfc7638N, "e": "AQAB"},
+		"RSA e leading zero": {"kty": "RSA", "n": rfc7638N, "e": "AAEAAQ"},
+		"RSA zero n":         {"kty": "RSA", "n": "AA", "e": "AQAB"},
+		"RSA no n":           {"kty": "RSA", "e": "AQAB"},
+		"RSA no e":           {"kty": "RSA", "n": rfc7638N},
+		"EC unknown crv":     {"kty": "EC", "crv": "secp256k1", "x": short, "y": short},
+		"EC short x":         {"kty": "EC", "crv": "P-384", "x": short, "y": short},
+		"EC no y":            {"kty": "EC", "crv": "P-256", "x": base64.RawURLEncoding.EncodeToString(make([]byte, 32))},
+		"OKP no x":           {"kty": "OKP", "crv": "Ed448"},
+		"AKP no pub":         {"kty": "AKP", "alg": "ML-DSA-44"},
+		"x padded":           {"kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo="},
+		"x std base64":       {"kty": "OKP", "crv": "Ed25519", "x": strings.ReplaceAll("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", "_", "/")},
 	} {
 		if _, err := ParsePublicKeyJWK(jwk); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestPublicKeyToJWKRefuses(t *testing.T) {
+	for name, pub := range map[string]crypto.PublicKey{
+		"unsupported type": "not a key",
+		"short Ed25519":    ed25519.PublicKey(make([]byte, 31)),
+		"short Ed448":      Ed448PublicKey(make([]byte, 56)),
+		"P-224":            func() crypto.PublicKey { k, _ := ecdsa.GenerateKey(elliptic.P224(), rand.Reader); return &k.PublicKey }(),
+	} {
+		if _, err := PublicKeyToJWK(pub); err == nil {
+			t.Errorf("%s: converted", name)
+		}
+	}
+}
+
+func TestEd448PublicKeyEqual(t *testing.T) {
+	a := Ed448PublicKey(make([]byte, Ed448PublicKeySize))
+	b := Ed448PublicKey(make([]byte, Ed448PublicKeySize))
+	if !a.Equal(b) {
+		t.Error("equal keys differ")
+	}
+	b[0] = 1
+	if a.Equal(b) || a.Equal(ed25519.PublicKey(make([]byte, 32))) {
+		t.Error("different keys equal")
+	}
+}
+
+func TestJWKThumbprintOct(t *testing.T) {
+	if _, err := JWKThumbprint(map[string]any{"kty": "oct", "k": "AQAB"}); err != nil {
+		t.Error(err)
 	}
 }

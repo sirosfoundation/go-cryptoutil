@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
+	"math/big"
 	"strings"
 	"testing"
 )
@@ -152,6 +153,11 @@ func TestPublicKeyToJWKRefuses(t *testing.T) {
 		"unsupported type": "not a key",
 		"short Ed25519":    ed25519.PublicKey(make([]byte, 31)),
 		"short Ed448":      Ed448PublicKey(make([]byte, 56)),
+		"RSA nil n":        &rsa.PublicKey{E: 65537},
+		"RSA zero n":       &rsa.PublicKey{N: big.NewInt(0), E: 65537},
+		"RSA negative n":   &rsa.PublicKey{N: big.NewInt(-35), E: 65537},
+		"RSA e=0":          &rsa.PublicKey{N: big.NewInt(35), E: 0},
+		"RSA negative e":   &rsa.PublicKey{N: big.NewInt(35), E: -65537},
 		"P-224":            func() crypto.PublicKey { k, _ := ecdsa.GenerateKey(elliptic.P224(), rand.Reader); return &k.PublicKey }(),
 	} {
 		if _, err := PublicKeyToJWK(pub); err == nil {

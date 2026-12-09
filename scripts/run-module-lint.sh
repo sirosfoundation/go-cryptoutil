@@ -8,7 +8,7 @@
 # Exits non-zero, naming the module, after running every module - one
 # module's findings should not hide another's.
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(git rev-parse --show-toplevel)" || exit 1
 # shellcheck source=scripts/lib-modules.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib-modules.sh"
 
@@ -24,7 +24,7 @@ while read -r m; do
     (cd "$m" && "$GOLINT" run "$@" ./...) || failed+=("$m")
 done < <(discover_modules)
 
-if [ ${#failed[@]} -ne 0 ]; then
+if [[ ${#failed[@]} -ne 0 ]]; then
     echo "ERROR: golangci-lint failed in: ${failed[*]}" >&2
     exit 1
 fi

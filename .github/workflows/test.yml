@@ -49,19 +49,35 @@ jobs:
     - name: run tests
       run: go test -race ./...
 
-  lint:
+  # The module list comes from discover_modules, so CI never hardcodes
+  # it and a new nested module is linted the day it is added.
+  modules:
     runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.discover.outputs.list }}
+    steps:
+    - uses: actions/checkout@v7
+    - id: discover
+      run: echo "list=$(./scripts/list-modules-json.sh)" >> "$GITHUB_OUTPUT"
+
+  # One lint job per module. golangci-lint-action runs the linter
+  # itself and runs it once, at whatever working-directory it is
+  # given, and ./... does not cross a nested go.mod - so a single
+  # root invocation linted the ROOT MODULE ONLY and brainpool,
+  # ecparams, ed448, jcs and pkcs11pool went unlinted entirely.
+  lint:
+    needs: modules
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.modules.outputs.list) }}
     steps:
     - uses: actions/checkout@v7
     - uses: actions/setup-go@v7
       with:
          go-version-file: go.mod
-    # golangci-lint-action always runs the linter itself, and it runs
-    # it once, at the root. That lints the ROOT MODULE ONLY, because
-    # ./... does not cross a nested go.mod - brainpool, ecparams,
-    # ed448, jcs and pkcs11pool went unlinted entirely. So the binary
-    # is installed directly and run per module instead.
-    - name: install golangci-lint
-      run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.10.0
-    - name: golangci-lint, every module
-      run: ./scripts/run-module-lint.sh
+    - uses: golangci/golangci-lint-action@v9
+      with:
+        version: v2.10.0
+        working-directory: ${{ matrix.module }}

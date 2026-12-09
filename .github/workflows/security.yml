@@ -28,6 +28,9 @@ jobs:
       - name: Run govulncheck (brainpool)
         working-directory: brainpool
         run: govulncheck ./...
+      - name: Run govulncheck (ed448)
+        working-directory: ed448
+        run: govulncheck ./...
 
   dependency-review:
     name: Dependency Review

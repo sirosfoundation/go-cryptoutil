@@ -71,3 +71,9 @@ func TestAKPRefuses(t *testing.T) {
 		t.Error("JWKs with different alg matched")
 	}
 }
+
+func TestAKPNilKey(t *testing.T) {
+	if _, err := PublicKeyToJWK((*mldsa.PublicKey)(nil)); err == nil {
+		t.Error("nil ML-DSA key converted")
+	}
+}

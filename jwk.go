@@ -135,6 +135,9 @@ var (
 func PublicKeyToJWK(pub crypto.PublicKey) (map[string]string, error) {
 	switch key := pub.(type) {
 	case *ecdsa.PublicKey:
+		if key == nil || key.Curve == nil {
+			return nil, errors.New("cryptoutil: ECDSA key has no curve")
+		}
 		crv := key.Curve.Params().Name
 		switch crv {
 		case "P-256", "P-384", "P-521":
@@ -159,7 +162,7 @@ func PublicKeyToJWK(pub crypto.PublicKey) (map[string]string, error) {
 	case *rsa.PublicKey:
 		// The same range ParsePublicKeyJWK accepts; a nil, zero or negative
 		// modulus would encode as an empty or altered value.
-		if key.N == nil || key.N.Sign() <= 0 || key.E < 3 || int64(key.E) > 1<<31-1 {
+		if key == nil || key.N == nil || key.N.Sign() <= 0 || key.E < 3 || int64(key.E) > 1<<31-1 {
 			return nil, errors.New("cryptoutil: RSA key has an invalid modulus or exponent")
 		}
 		return map[string]string{

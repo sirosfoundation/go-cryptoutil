@@ -19,7 +19,7 @@ var mldsaParameters = map[string]mldsa.Parameters{
 func init() {
 	akpPublicKeyToJWK = func(pub crypto.PublicKey) (map[string]string, bool) {
 		key, ok := pub.(*mldsa.PublicKey)
-		if !ok {
+		if !ok || key == nil {
 			return nil, false
 		}
 		params := key.Parameters()

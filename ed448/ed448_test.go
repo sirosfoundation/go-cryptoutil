@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+
+	circl "github.com/cloudflare/circl/sign/ed448"
 )
 
 // unhex joins the RFC's wrapped hex lines.
@@ -137,9 +139,14 @@ func TestMalformedInputsAreRefusedNotVerified(t *testing.T) {
 	}
 }
 
-// Ed448ph is a DIFFERENT ALGORITHM over the same message. A caller
-// handing in a digest and a hash is asking for it, and gets an error
-// rather than a pure-Ed448 signature over the digest bytes.
+// Ed448ph is a DIFFERENT ALGORITHM over the same message, and a
+// context is domain separation the caller asked for. Either request
+// gets an error rather than a pure, empty-context signature.
+//
+// circl's SignerOptions reports crypto.Hash(0) for Ed448ph AND for a
+// non-empty context, so a guard that only consults HashFunc() lets
+// both through and answers a different request than was made. That is
+// what these cases pin.
 func TestAPrehashIsRefusedRatherThanSubstituted(t *testing.T) {
 	_, priv, err := GenerateKey(rand.Reader)
 	if err != nil {
@@ -151,8 +158,39 @@ func TestAPrehashIsRefusedRatherThanSubstituted(t *testing.T) {
 			t.Errorf("signing with %s must be refused", h)
 		}
 	}
+
+	for name, opts := range map[string]crypto.SignerOpts{
+		"Ed448ph":                   circl.SignerOptions{Scheme: circl.ED448Ph},
+		"Ed448ph with a context":    circl.SignerOptions{Scheme: circl.ED448Ph, Context: "ctx"},
+		"pure Ed448 with a context": circl.SignerOptions{Scheme: circl.ED448, Context: "ctx"},
+		"pure Ed448, empty context": circl.SignerOptions{Scheme: circl.ED448},
+	} {
+		if opts.HashFunc() != crypto.Hash(0) {
+			t.Fatalf("%s: this case is only meaningful while HashFunc() reports 0, got %v", name, opts.HashFunc())
+		}
+		if _, err := priv.Sign(nil, []byte("message"), opts); err == nil {
+			t.Errorf("%s must be refused, not answered with a pure empty-context signature", name)
+		}
+	}
+
 	if _, err := priv.Sign(nil, []byte("message"), crypto.Hash(0)); err != nil {
 		t.Errorf("pure Ed448 must still sign: %v", err)
+	}
+	if _, err := priv.Sign(nil, []byte("message"), nil); err != nil {
+		t.Errorf("a nil opts must still sign: %v", err)
+	}
+}
+
+// circl's Seed slices the key to 57 bytes, which panics on the zero
+// value. Public and Sign already handled that state; this did not.
+func TestSeedOfAnUninitialisedKeyIsNilNotAPanic(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("Seed must not panic on a zero key, got %v", r)
+		}
+	}()
+	if seed := (PrivateKey{}).Seed(); seed != nil {
+		t.Errorf("expected nil, got %d bytes", len(seed))
 	}
 }
 

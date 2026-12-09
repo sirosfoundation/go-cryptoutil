@@ -123,8 +123,15 @@ func (k PrivateKey) Public() crypto.PublicKey {
 	return PublicKey{key: k.key.Public().(circl.PublicKey)}
 }
 
-// Seed returns the private key's seed.
-func (k PrivateKey) Seed() []byte { return append([]byte(nil), k.key.Seed()...) }
+// Seed returns the private key's seed, or nil for an uninitialised
+// key. The guard is not decoration: circl's Seed slices the key to 57
+// bytes, which PANICS on the zero value.
+func (k PrivateKey) Seed() []byte {
+	if k.IsZero() {
+		return nil
+	}
+	return append([]byte(nil), k.key.Seed()...)
+}
 
 // IsZero reports whether the key was never initialised.
 func (k PrivateKey) IsZero() bool { return len(k.key) != PrivateKeySize }
@@ -132,16 +139,27 @@ func (k PrivateKey) IsZero() bool { return len(k.key) != PrivateKeySize }
 // Sign signs message with pure Ed448 and an empty context.
 //
 // It satisfies crypto.Signer. The rand argument is ignored, as EdDSA
-// signing is deterministic (RFC 8032 Section 5.2.6), and opts is
-// REFUSED UNLESS IT NAMES NO HASH: Ed448 signs the message itself, so
-// a caller passing a digest and a crypto.Hash is asking for Ed448ph,
-// which this does not implement and must not silently substitute.
+// signing is deterministic (RFC 8032 Section 5.2.6).
+//
+// opts IS REFUSED UNLESS IT IS nil OR crypto.Hash(0), and the type is
+// checked, not only the hash. Testing opts.HashFunc() alone is not
+// enough: circl's SignerOptions reports crypto.Hash(0) for Ed448ph
+// and for a non-empty context as well, so a caller asking for either
+// would have been handed a pure, empty-context signature instead -
+// silently answering a different request, which is the one thing this
+// package exists to make impossible.
 func (k PrivateKey) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if k.IsZero() {
 		return nil, fmt.Errorf("the Ed448 private key is not initialised")
 	}
-	if opts != nil && opts.HashFunc() != crypto.Hash(0) {
-		return nil, fmt.Errorf("Ed448 signs the message itself; %s names a prehash, which is Ed448ph and a different algorithm", opts.HashFunc())
+	switch o := opts.(type) {
+	case nil:
+	case crypto.Hash:
+		if o != crypto.Hash(0) {
+			return nil, fmt.Errorf("Ed448 signs the message itself; %s names a prehash, which is Ed448ph and a different algorithm", o)
+		}
+	default:
+		return nil, fmt.Errorf("this signs pure Ed448 with an empty context, and %T asks for something else; pass nil or crypto.Hash(0)", opts)
 	}
 	return circl.Sign(k.key, message, ""), nil
 }

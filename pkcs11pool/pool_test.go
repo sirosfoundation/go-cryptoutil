@@ -372,8 +372,7 @@ func TestECDH(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate peer key: %v", err)
 	}
-	//nolint:staticcheck // SA1019: the test asserts on the raw coordinates themselves.
-	peerPub := elliptic.Marshal(elliptic.P256(), peerKey.PublicKey.X, peerKey.PublicKey.Y)
+	peerPub := elliptic.Marshal(elliptic.P256(), peerKey.X, peerKey.Y)
 
 	secret, err := pool.ECDH(ctx, KeyByID([]byte(kid)), peerPub)
 	if err != nil {

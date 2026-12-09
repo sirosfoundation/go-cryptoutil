@@ -280,10 +280,8 @@ func buildASN1CertOpts(t *testing.T, key *ecdsa.PrivateKey, opts certOpts) []byt
 	// Encode public key point (uncompressed)
 	pubBytes := make([]byte, 1+2*curveSize)
 	pubBytes[0] = 0x04
-	//nolint:staticcheck // SA1019: the test asserts on the raw coordinates themselves.
-	xBytes := key.PublicKey.X.Bytes()
-	//nolint:staticcheck // SA1019: the test asserts on the raw coordinates themselves.
-	yBytes := key.PublicKey.Y.Bytes()
+	xBytes := key.X.Bytes()
+	yBytes := key.Y.Bytes()
 	copy(pubBytes[1+curveSize-len(xBytes):1+curveSize], xBytes)
 	copy(pubBytes[1+2*curveSize-len(yBytes):1+2*curveSize], yBytes)
 
@@ -454,8 +452,7 @@ func TestParserSPKIExtractionFallback(t *testing.T) {
 		t.Errorf("expected brainpool curve, got %s", ecPub.Curve.Params().Name)
 	}
 	// Verify the key matches
-	//nolint:staticcheck // SA1019: the test asserts on the raw coordinates themselves.
-	if ecPub.X.Cmp(key.PublicKey.X) != 0 || ecPub.Y.Cmp(key.PublicKey.Y) != 0 {
+	if ecPub.X.Cmp(key.X) != 0 || ecPub.Y.Cmp(key.Y) != 0 {
 		t.Error("parsed public key does not match original")
 	}
 }

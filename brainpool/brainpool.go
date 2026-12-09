@@ -157,7 +157,6 @@ func parseBrainpoolSPKI(raw []byte) (*ecdsa.PublicKey, error) {
 	}
 	x := new(big.Int).SetBytes(keyBytes[1 : 1+byteLen])
 	y := new(big.Int).SetBytes(keyBytes[1+byteLen:])
-	//nolint:staticcheck // SA1019: a non-NIST curve has no other constructor.
 	pub := &ecdsa.PublicKey{Curve: curve, X: x, Y: y}
 	// Same validation gematik's own certificate parser applies (coordinates
 	// in range, point on the curve): a key taken from a raw SPKI that no

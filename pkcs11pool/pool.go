@@ -327,7 +327,6 @@ func (p *Pool) ExtractECPublicKey(session pkcs11.SessionHandle, handle pkcs11.Ob
 	x := new(big.Int).SetBytes(ecPoint[1 : 1+keyLen])
 	y := new(big.Int).SetBytes(ecPoint[1+keyLen:])
 
-	//nolint:staticcheck // SA1019: the test asserts on the raw coordinates themselves.
 	return &ecdsa.PublicKey{Curve: curve, X: x, Y: y}, nil
 }
 

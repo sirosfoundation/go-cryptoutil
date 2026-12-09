@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"unicode/utf8"
 )
 
 // Ed448PublicKey is an Ed448 public key (RFC 8032), the 57-byte encoding that
@@ -67,6 +68,11 @@ func JWKThumbprintInput(jwk map[string]any) ([]byte, error) {
 		v, ok := jwk[m].(string)
 		if !ok || v == "" {
 			return nil, fmt.Errorf("cryptoutil: %s JWK member %q is missing or not a string", kty, m)
+		}
+		// The encoder would replace invalid UTF-8 with U+FFFD, giving
+		// different values the same thumbprint.
+		if !utf8.ValidString(v) {
+			return nil, fmt.Errorf("cryptoutil: %s JWK member %q is not valid UTF-8", kty, m)
 		}
 		if i > 0 {
 			buf.WriteByte(',')

@@ -68,6 +68,7 @@ func TestJWKsMatch(t *testing.T) {
 		{"AKP without alg", map[string]any{"kty": "AKP", "pub": x}, map[string]any{"kty": "AKP", "pub": x}, false},
 		{"EC both without x and y", map[string]any{"kty": "EC", "crv": "P-256"}, map[string]any{"kty": "EC", "crv": "P-256"}, false},
 		{"oct", map[string]any{"kty": "oct", "k": x}, map[string]any{"kty": "oct", "k": x}, false},
+		{"invalid UTF-8", map[string]any{"kty": "OKP", "crv": "Ed25519", "x": "\xff"}, map[string]any{"kty": "OKP", "crv": "Ed25519", "x": "\xfe"}, false},
 		{"kty differs", akp, map[string]any{"kty": "OKP", "crv": "Ed25519", "x": x}, false},
 	}
 	for _, c := range cases {

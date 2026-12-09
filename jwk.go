@@ -45,14 +45,10 @@ var jwkThumbprintMembers = map[string][]string{
 	"oct": {"k", "kty"},
 }
 
-// jwkBinaryMembers are the members whose value is base64url-encoded bytes
-// (RFC 7518 section 6, RFC 8037 section 2, RFC 9964 section 3).
-var jwkBinaryMembers = map[string]bool{"e": true, "k": true, "n": true, "pub": true, "x": true, "y": true}
-
 // JWKThumbprintInput returns the JSON object that RFC 7638 section 3 hashes
 // for jwk: its required members in lexicographic order, without whitespace.
-// Every required member must be a non-empty string, and members that carry
-// bytes must be unpadded base64url.
+// Every required member must be a non-empty string. The members are hashed
+// as they are: ParsePublicKeyJWK is what checks their encoding.
 func JWKThumbprintInput(jwk map[string]any) ([]byte, error) {
 	kty, ok := jwk["kty"].(string)
 	if !ok {
@@ -70,11 +66,6 @@ func JWKThumbprintInput(jwk map[string]any) ([]byte, error) {
 		v, ok := jwk[m].(string)
 		if !ok || v == "" {
 			return nil, fmt.Errorf("cryptoutil: %s JWK member %q is missing or not a string", kty, m)
-		}
-		if jwkBinaryMembers[m] {
-			if _, err := base64.RawURLEncoding.Strict().DecodeString(v); err != nil {
-				return nil, fmt.Errorf("cryptoutil: %s JWK member %q is not base64url: %w", kty, m, err)
-			}
 		}
 		if i > 0 {
 			buf.WriteByte(',')

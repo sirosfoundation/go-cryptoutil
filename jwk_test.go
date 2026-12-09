@@ -42,8 +42,6 @@ func TestJWKThumbprintRefusesMalformed(t *testing.T) {
 		"unknown kty":   {"kty": "XYZ", "x": x},
 		"missing x":     {"kty": "OKP", "crv": "Ed25519"},
 		"x not string":  {"kty": "OKP", "crv": "Ed25519", "x": 42},
-		"x padded":      {"kty": "OKP", "crv": "Ed25519", "x": x + "="},
-		"x std base64":  {"kty": "OKP", "crv": "Ed25519", "x": strings.ReplaceAll(x, "_", "/")},
 		"AKP no alg":    {"kty": "AKP", "pub": x},
 		"AKP empty pub": {"kty": "AKP", "alg": "ML-DSA-44", "pub": ""},
 	} {
@@ -127,6 +125,8 @@ func TestParsePublicKeyJWKRefuses(t *testing.T) {
 		"RSA e=1":       {"kty": "RSA", "n": rfc7638N, "e": "AQ"},
 		"AKP no alg":    {"kty": "AKP", "pub": short},
 		"no kty":        {"x": short},
+		"x padded":      {"kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo="},
+		"x std base64":  {"kty": "OKP", "crv": "Ed25519", "x": strings.ReplaceAll("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", "_", "/")},
 	} {
 		if _, err := ParsePublicKeyJWK(jwk); err == nil {
 			t.Errorf("%s: accepted", name)

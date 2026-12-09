@@ -126,6 +126,13 @@ func PublicKeyToJWK(pub crypto.PublicKey) (map[string]string, error) {
 		// them, so a key carrying a curve but no point PANICS rather
 		// than returning the error an off-curve point gets. Keys here
 		// come from credentials, so that is reachable input.
+		//
+		// Reading the deprecated fields is the only way to detect it.
+		// Bytes() and ECDH() both panic on the same input rather than
+		// reporting it, so there is no replacement API to move to,
+		// and the deprecation is about MODIFYING raw coordinates and
+		// doing arithmetic on them - neither of which this does.
+		//nolint:staticcheck // SA1019: nil-checking X/Y has no non-deprecated equivalent.
 		if key.X == nil || key.Y == nil {
 			return nil, errors.New("cryptoutil: ECDSA key has no point")
 		}

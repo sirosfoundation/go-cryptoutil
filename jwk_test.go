@@ -150,7 +150,7 @@ func TestPublicKeyToJWKRefuses(t *testing.T) {
 	for name, pub := range map[string]crypto.PublicKey{
 		"unsupported type": "not a key",
 		"short Ed25519":    ed25519.PublicKey(make([]byte, 31)),
-		"JWK() error":      jwkKey{err: errors.New("not initialised")},
+		"JWK() error":      jwkKey{err: errors.New("not initialized")},
 		"JWK() oct":        jwkKey{jwk: map[string]any{"kty": "oct", "k": "AQAB"}},
 		"JWK() no x":       jwkKey{jwk: map[string]any{"kty": "OKP", "crv": "Ed448"}},
 		"RSA nil n":        &rsa.PublicKey{E: 65537},
@@ -194,17 +194,28 @@ func TestJWKThumbprintOct(t *testing.T) {
 	}
 }
 
+// ecdsaKeyWithPoint builds a key from raw coordinates, which is
+// deprecated and is precisely the shape the guard below must survive:
+// these keys arrive decoded from credentials, not built by us.
+//
+//nolint:staticcheck // SA1019: constructing this shape IS the test.
+func ecdsaKeyWithPoint(c elliptic.Curve, x, y *big.Int) *ecdsa.PublicKey {
+	return &ecdsa.PublicKey{Curve: c, X: x, Y: y}
+}
+
 // An ECDSA key carrying a curve but no point must be refused, not
 // crash the process: ECDH dereferences X and Y, so this input - which
 // arrives from credentials - panicked before the guard above.
+// PublicKey.Bytes panics on it too, so the nil check is not avoidable
+// by moving to the non-deprecated API.
 func TestECDSAKeyWithoutAPointIsRefusedNotAPanic(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		key  *ecdsa.PublicKey
 	}{
-		{"no X and no Y", &ecdsa.PublicKey{Curve: elliptic.P256()}},
-		{"no Y", &ecdsa.PublicKey{Curve: elliptic.P256(), X: big.NewInt(1)}},
-		{"no X", &ecdsa.PublicKey{Curve: elliptic.P256(), Y: big.NewInt(1)}},
+		{"no X and no Y", ecdsaKeyWithPoint(elliptic.P256(), nil, nil)},
+		{"no Y", ecdsaKeyWithPoint(elliptic.P256(), big.NewInt(1), nil)},
+		{"no X", ecdsaKeyWithPoint(elliptic.P256(), nil, big.NewInt(1))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer func() {
@@ -219,7 +230,7 @@ func TestECDSAKeyWithoutAPointIsRefusedNotAPanic(t *testing.T) {
 	}
 
 	// An off-curve point was already an error, and must stay one.
-	if _, err := PublicKeyToJWK(&ecdsa.PublicKey{Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(2)}); err == nil {
+	if _, err := PublicKeyToJWK(ecdsaKeyWithPoint(elliptic.P256(), big.NewInt(1), big.NewInt(2))); err == nil {
 		t.Error("an off-curve point must be refused")
 	}
 }

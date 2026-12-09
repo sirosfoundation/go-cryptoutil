@@ -1,0 +1,285 @@
+package cryptoutil
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+)
+
+// Ed448PublicKey is an Ed448 public key (RFC 8032), the 57-byte encoding that
+// an OKP JWK with "crv":"Ed448" carries in "x" (RFC 8037). The standard
+// library has no Ed448 type; this one carries the key through JWK conversion,
+// matching and fingerprinting. It has the same representation as
+// github.com/cloudflare/circl/sign/ed448.PublicKey, so the two convert
+// directly when a signature has to be verified.
+type Ed448PublicKey []byte
+
+// Ed448PublicKeySize is the size in bytes of an Ed448 public key.
+const Ed448PublicKeySize = 57
+
+// Equal reports whether x is the same Ed448 public key.
+func (k Ed448PublicKey) Equal(x crypto.PublicKey) bool {
+	o, ok := x.(Ed448PublicKey)
+	return ok && bytes.Equal(k, o)
+}
+
+// jwkThumbprintMembers lists, per kty, the members a JWK thumbprint covers,
+// in lexicographic order: RFC 7638 section 3.2 for EC, RSA and oct, RFC 8037
+// section 2 for OKP and RFC 9964 section 6 for AKP. They are also the members
+// that carry a public key, so two public JWKs are the same key exactly when
+// they agree on them.
+var jwkThumbprintMembers = map[string][]string{
+	"AKP": {"alg", "kty", "pub"},
+	"EC":  {"crv", "kty", "x", "y"},
+	"OKP": {"crv", "kty", "x"},
+	"RSA": {"e", "kty", "n"},
+	"oct": {"k", "kty"},
+}
+
+// jwkBinaryMembers are the members whose value is base64url-encoded bytes
+// (RFC 7518 section 6, RFC 8037 section 2, RFC 9964 section 3).
+var jwkBinaryMembers = map[string]bool{"e": true, "k": true, "n": true, "pub": true, "x": true, "y": true}
+
+// JWKThumbprintInput returns the JSON object that RFC 7638 section 3 hashes
+// for jwk: its required members in lexicographic order, without whitespace.
+// Every required member must be a non-empty string, and members that carry
+// bytes must be unpadded base64url.
+func JWKThumbprintInput(jwk map[string]any) ([]byte, error) {
+	kty, ok := jwk["kty"].(string)
+	if !ok {
+		return nil, errors.New("cryptoutil: JWK has no kty")
+	}
+	members, ok := jwkThumbprintMembers[kty]
+	if !ok {
+		return nil, fmt.Errorf("cryptoutil: unsupported JWK key type %q", kty)
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	buf.WriteByte('{')
+	for i, m := range members {
+		v, ok := jwk[m].(string)
+		if !ok || v == "" {
+			return nil, fmt.Errorf("cryptoutil: %s JWK member %q is missing or not a string", kty, m)
+		}
+		if jwkBinaryMembers[m] {
+			if _, err := base64.RawURLEncoding.Strict().DecodeString(v); err != nil {
+				return nil, fmt.Errorf("cryptoutil: %s JWK member %q is not base64url: %w", kty, m, err)
+			}
+		}
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		if err := enc.Encode(m); err != nil {
+			return nil, err
+		}
+		buf.Truncate(buf.Len() - 1) // Encode appends a newline
+		buf.WriteByte(':')
+		if err := enc.Encode(v); err != nil {
+			return nil, err
+		}
+		buf.Truncate(buf.Len() - 1)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+// JWKThumbprint returns the RFC 7638 SHA-256 JWK thumbprint of jwk,
+// base64url-encoded without padding.
+func JWKThumbprint(jwk map[string]any) (string, error) {
+	in, err := JWKThumbprintInput(jwk)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(in)
+	return base64.RawURLEncoding.EncodeToString(sum[:]), nil
+}
+
+// JWKsMatch reports whether two JWKs hold the same public key: both are
+// public key types (EC, RSA, OKP or AKP) and agree on every member their
+// thumbprint covers. Other members (kid, use, private parts) are ignored. A
+// JWK that lacks a required member matches nothing.
+func JWKsMatch(a, b map[string]any) bool {
+	if kty, _ := a["kty"].(string); kty == "oct" {
+		return false
+	}
+	ia, err := JWKThumbprintInput(a)
+	if err != nil {
+		return false
+	}
+	ib, err := JWKThumbprintInput(b)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(ia, ib)
+}
+
+// akpPublicKeyToJWK and parseAKPPublicKey handle ML-DSA keys. They are set
+// when crypto/mldsa is available (Go 1.27 and later).
+var (
+	akpPublicKeyToJWK func(pub crypto.PublicKey) (map[string]string, bool)
+	parseAKPPublicKey func(alg string, pub []byte) (crypto.PublicKey, error)
+)
+
+// PublicKeyToJWK returns the public members of the JWK for pub: the members
+// its thumbprint covers, as strings. It supports ECDSA on P-256, P-384 and
+// P-521, RSA, Ed25519, Ed448 (Ed448PublicKey) and, from Go 1.27, ML-DSA
+// (*mldsa.PublicKey, as an AKP JWK per RFC 9964).
+func PublicKeyToJWK(pub crypto.PublicKey) (map[string]string, error) {
+	switch key := pub.(type) {
+	case *ecdsa.PublicKey:
+		crv := key.Curve.Params().Name
+		switch crv {
+		case "P-256", "P-384", "P-521":
+		default:
+			return nil, fmt.Errorf("cryptoutil: no JWK curve name for %s", crv)
+		}
+		size := (key.Curve.Params().BitSize + 7) / 8
+		ecdhKey, err := key.ECDH()
+		if err != nil {
+			return nil, fmt.Errorf("cryptoutil: converting ECDSA key: %w", err)
+		}
+		point := ecdhKey.Bytes() // 0x04 || X || Y
+		if len(point) != 1+2*size {
+			return nil, fmt.Errorf("cryptoutil: unexpected EC point length %d", len(point))
+		}
+		return map[string]string{
+			"kty": "EC",
+			"crv": crv,
+			"x":   base64.RawURLEncoding.EncodeToString(point[1 : 1+size]),
+			"y":   base64.RawURLEncoding.EncodeToString(point[1+size:]),
+		}, nil
+	case *rsa.PublicKey:
+		return map[string]string{
+			"kty": "RSA",
+			"n":   base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+			"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+		}, nil
+	case ed25519.PublicKey:
+		if len(key) != ed25519.PublicKeySize {
+			return nil, fmt.Errorf("cryptoutil: invalid Ed25519 public key size %d", len(key))
+		}
+		return map[string]string{"kty": "OKP", "crv": "Ed25519", "x": base64.RawURLEncoding.EncodeToString(key)}, nil
+	case Ed448PublicKey:
+		if len(key) != Ed448PublicKeySize {
+			return nil, fmt.Errorf("cryptoutil: invalid Ed448 public key size %d", len(key))
+		}
+		return map[string]string{"kty": "OKP", "crv": "Ed448", "x": base64.RawURLEncoding.EncodeToString(key)}, nil
+	}
+	if akpPublicKeyToJWK != nil {
+		if jwk, ok := akpPublicKeyToJWK(pub); ok {
+			return jwk, nil
+		}
+	}
+	return nil, fmt.Errorf("cryptoutil: no JWK form for key type %T", pub)
+}
+
+// ParsePublicKeyJWK parses the public key in jwk. It accepts the key types
+// PublicKeyToJWK produces and returns the same Go types. Members that carry
+// bytes must be unpadded base64url of the exact size the key type needs.
+func ParsePublicKeyJWK(jwk map[string]any) (crypto.PublicKey, error) {
+	kty, _ := jwk["kty"].(string)
+	switch kty {
+	case "EC":
+		crv, _ := jwk["crv"].(string)
+		var curve elliptic.Curve
+		switch crv {
+		case "P-256":
+			curve = elliptic.P256()
+		case "P-384":
+			curve = elliptic.P384()
+		case "P-521":
+			curve = elliptic.P521()
+		default:
+			return nil, fmt.Errorf("cryptoutil: unsupported EC JWK curve %q", crv)
+		}
+		size := (curve.Params().BitSize + 7) / 8
+		x, err := jwkBytes(jwk, "x", size)
+		if err != nil {
+			return nil, err
+		}
+		y, err := jwkBytes(jwk, "y", size)
+		if err != nil {
+			return nil, err
+		}
+		return ecdsa.ParseUncompressedPublicKey(curve, append(append([]byte{0x04}, x...), y...))
+	case "RSA":
+		n, err := jwkBytes(jwk, "n", 0)
+		if err != nil {
+			return nil, err
+		}
+		e, err := jwkBytes(jwk, "e", 0)
+		if err != nil {
+			return nil, err
+		}
+		eInt := new(big.Int).SetBytes(e)
+		if !eInt.IsInt64() || eInt.Int64() < 3 || eInt.Int64() > 1<<31-1 {
+			return nil, errors.New("cryptoutil: RSA JWK exponent out of range")
+		}
+		return &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(eInt.Int64())}, nil
+	case "OKP":
+		crv, _ := jwk["crv"].(string)
+		switch crv {
+		case "Ed25519":
+			x, err := jwkBytes(jwk, "x", ed25519.PublicKeySize)
+			if err != nil {
+				return nil, err
+			}
+			return ed25519.PublicKey(x), nil
+		case "Ed448":
+			x, err := jwkBytes(jwk, "x", Ed448PublicKeySize)
+			if err != nil {
+				return nil, err
+			}
+			return Ed448PublicKey(x), nil
+		default:
+			return nil, fmt.Errorf("cryptoutil: unsupported OKP JWK curve %q", crv)
+		}
+	case "AKP":
+		alg, _ := jwk["alg"].(string)
+		if alg == "" {
+			return nil, errors.New("cryptoutil: AKP JWK has no alg")
+		}
+		pub, err := jwkBytes(jwk, "pub", 0)
+		if err != nil {
+			return nil, err
+		}
+		if parseAKPPublicKey == nil {
+			return nil, fmt.Errorf("cryptoutil: AKP JWK (%s) needs Go 1.27 or later", alg)
+		}
+		return parseAKPPublicKey(alg, pub)
+	case "":
+		return nil, errors.New("cryptoutil: JWK has no kty")
+	default:
+		return nil, fmt.Errorf("cryptoutil: unsupported JWK key type %q", kty)
+	}
+}
+
+// jwkBytes decodes the base64url member m of jwk. A size above zero is the
+// exact length the decoded value must have; zero only requires it non-empty.
+func jwkBytes(jwk map[string]any, m string, size int) ([]byte, error) {
+	s, ok := jwk[m].(string)
+	if !ok || s == "" {
+		return nil, fmt.Errorf("cryptoutil: JWK member %q is missing or not a string", m)
+	}
+	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	if err != nil {
+		return nil, fmt.Errorf("cryptoutil: JWK member %q is not base64url: %w", m, err)
+	}
+	if size > 0 && len(b) != size {
+		return nil, fmt.Errorf("cryptoutil: JWK member %q is %d bytes, want %d", m, len(b), size)
+	}
+	if len(b) == 0 {
+		return nil, fmt.Errorf("cryptoutil: JWK member %q is empty", m)
+	}
+	return b, nil
+}

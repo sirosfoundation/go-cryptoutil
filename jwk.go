@@ -17,23 +17,6 @@ import (
 	"unicode/utf8"
 )
 
-// Ed448PublicKey is an Ed448 public key (RFC 8032), the 57-byte encoding that
-// an OKP JWK with "crv":"Ed448" carries in "x" (RFC 8037). The standard
-// library has no Ed448 type; this one carries the key through JWK conversion,
-// matching and fingerprinting. It has the same representation as
-// github.com/cloudflare/circl/sign/ed448.PublicKey, so the two convert
-// directly when a signature has to be verified.
-type Ed448PublicKey []byte
-
-// Ed448PublicKeySize is the size in bytes of an Ed448 public key.
-const Ed448PublicKeySize = 57
-
-// Equal reports whether x is the same Ed448 public key.
-func (k Ed448PublicKey) Equal(x crypto.PublicKey) bool {
-	o, ok := x.(Ed448PublicKey)
-	return ok && bytes.Equal(k, o)
-}
-
 // jwkThumbprintMembers lists, per kty, the members a JWK thumbprint covers,
 // in lexicographic order: RFC 7638 section 3.2 for EC, RSA and oct, RFC 8037
 // section 2 for OKP and RFC 9964 section 6 for AKP. They are also the members
@@ -130,13 +113,21 @@ var (
 
 // PublicKeyToJWK returns the public members of the JWK for pub: the members
 // its thumbprint covers, as strings. It supports ECDSA on P-256, P-384 and
-// P-521, RSA, Ed25519, Ed448 (Ed448PublicKey) and, from Go 1.27, ML-DSA
-// (*mldsa.PublicKey, as an AKP JWK per RFC 9964).
+// P-521, RSA, Ed25519, from Go 1.27 ML-DSA (*mldsa.PublicKey, as an AKP JWK
+// per RFC 9964), and any key with a JWK() (map[string]any, error) method,
+// such as go-cryptoutil/ed448's PublicKey.
 func PublicKeyToJWK(pub crypto.PublicKey) (map[string]string, error) {
 	switch key := pub.(type) {
 	case *ecdsa.PublicKey:
 		if key == nil || key.Curve == nil {
 			return nil, errors.New("cryptoutil: ECDSA key has no curve")
+		}
+		// X and Y are checked separately: ECDH below dereferences
+		// them, so a key carrying a curve but no point PANICS rather
+		// than returning the error an off-curve point gets. Keys here
+		// come from credentials, so that is reachable input.
+		if key.X == nil || key.Y == nil {
+			return nil, errors.New("cryptoutil: ECDSA key has no point")
 		}
 		crv := key.Curve.Params().Name
 		switch crv {
@@ -175,11 +166,14 @@ func PublicKeyToJWK(pub crypto.PublicKey) (map[string]string, error) {
 			return nil, fmt.Errorf("cryptoutil: invalid Ed25519 public key size %d", len(key))
 		}
 		return map[string]string{"kty": "OKP", "crv": "Ed25519", "x": base64.RawURLEncoding.EncodeToString(key)}, nil
-	case Ed448PublicKey:
-		if len(key) != Ed448PublicKeySize {
-			return nil, fmt.Errorf("cryptoutil: invalid Ed448 public key size %d", len(key))
+	case interface {
+		JWK() (map[string]any, error)
+	}:
+		jwk, err := key.JWK()
+		if err != nil {
+			return nil, fmt.Errorf("cryptoutil: %T: %w", pub, err)
 		}
-		return map[string]string{"kty": "OKP", "crv": "Ed448", "x": base64.RawURLEncoding.EncodeToString(key)}, nil
+		return jwkPublicMembers(jwk)
 	}
 	if akpPublicKeyToJWK != nil {
 		if jwk, ok := akpPublicKeyToJWK(pub); ok {
@@ -189,8 +183,24 @@ func PublicKeyToJWK(pub crypto.PublicKey) (map[string]string, error) {
 	return nil, fmt.Errorf("cryptoutil: no JWK form for key type %T", pub)
 }
 
+// jwkPublicMembers keeps the members of jwk that its thumbprint covers.
+func jwkPublicMembers(jwk map[string]any) (map[string]string, error) {
+	if _, err := JWKThumbprintInput(jwk); err != nil {
+		return nil, err
+	}
+	kty := jwk["kty"].(string)
+	if kty == "oct" {
+		return nil, errors.New("cryptoutil: an oct JWK is not a public key")
+	}
+	out := make(map[string]string, len(jwkThumbprintMembers[kty]))
+	for _, m := range jwkThumbprintMembers[kty] {
+		out[m] = jwk[m].(string)
+	}
+	return out, nil
+}
+
 // ParsePublicKeyJWK parses the public key in jwk. It accepts the key types
-// PublicKeyToJWK produces and returns the same Go types. Members that carry
+// PublicKeyToJWK produces natively and returns the same Go types. Members that carry
 // bytes must be unpadded base64url of the exact size the key type needs.
 func ParsePublicKeyJWK(jwk map[string]any) (crypto.PublicKey, error) {
 	kty, _ := jwk["kty"].(string)
@@ -247,11 +257,7 @@ func ParsePublicKeyJWK(jwk map[string]any) (crypto.PublicKey, error) {
 			}
 			return ed25519.PublicKey(x), nil
 		case "Ed448":
-			x, err := jwkBytes(jwk, "x", Ed448PublicKeySize)
-			if err != nil {
-				return nil, err
-			}
-			return Ed448PublicKey(x), nil
+			return nil, errors.New("cryptoutil: parse Ed448 JWKs with go-cryptoutil/ed448 ParseJWK")
 		default:
 			return nil, fmt.Errorf("cryptoutil: unsupported OKP JWK curve %q", crv)
 		}

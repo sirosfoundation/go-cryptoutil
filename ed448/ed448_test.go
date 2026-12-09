@@ -283,3 +283,57 @@ func TestIdentifiersAreTheFullySpecifiedOnes(t *testing.T) {
 		t.Error("the fully-specified identifier must differ from the polymorphic one")
 	}
 }
+
+// A zero public key must not render as a JWK. Without the guard it
+// emits map[crv:Ed448 kty:OKP x:] - correct headers and an EMPTY x -
+// which reads as an Ed448 key until someone tries to verify with it.
+func TestAZeroPublicKeyHasNoJWK(t *testing.T) {
+	if jwk, err := (PublicKey{}).JWK(); err == nil {
+		t.Fatalf("a zero key produced a JWK: %v", jwk)
+	}
+
+	// A real key still renders, so the refusal is about the zero
+	// value and not about JWK() being broken.
+	pub, _, err := GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwk, err := pub.JWK()
+	if err != nil {
+		t.Fatalf("a real key must render: %v", err)
+	}
+	if jwk["crv"] != JWKCurveName || jwk["kty"] != JWKKeyType {
+		t.Errorf("unexpected JWK header: %v", jwk)
+	}
+}
+
+// Seed round-trips: the seed of a generated key rebuilds the same
+// key. This is the accessor that used to panic on a zero value.
+func TestSeedRebuildsTheSameKey(t *testing.T) {
+	pub, priv, err := GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := priv.Seed()
+	if len(seed) != SeedSize {
+		t.Fatalf("a seed is %d bytes, got %d", SeedSize, len(seed))
+	}
+
+	again, err := NewPrivateKeyFromSeed(seed)
+	if err != nil {
+		t.Fatalf("NewPrivateKeyFromSeed: %v", err)
+	}
+	rebuilt, ok := again.Public().(PublicKey)
+	if !ok {
+		t.Fatalf("Public() returned %T", again.Public())
+	}
+	if !rebuilt.Equal(pub) {
+		t.Error("the seed rebuilt a different key")
+	}
+
+	// Mutating the returned seed must not reach the key.
+	seed[0] ^= 0xff
+	if s2 := priv.Seed(); s2[0] == seed[0] {
+		t.Error("Seed returns the key's own buffer, not a copy")
+	}
+}

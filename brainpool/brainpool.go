@@ -17,9 +17,10 @@ import (
 	"math/big"
 
 	gematik "github.com/gematik/zero-lab/go/brainpool"
-	"github.com/sirosfoundation/go-cryptoutil"
 	"golang.org/x/crypto/cryptobyte"
 	cbasn1 "golang.org/x/crypto/cryptobyte/asn1"
+
+	"github.com/sirosfoundation/go-cryptoutil"
 )
 
 var oidECPublicKey = asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1}

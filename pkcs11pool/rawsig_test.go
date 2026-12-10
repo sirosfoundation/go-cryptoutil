@@ -124,7 +124,7 @@ func TestRawSigToASN1ForCurveDisambiguatesByCurve(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !ecdsa.VerifyASN1(&key.PublicKey, digest[:], got) {
-		t.Fatal("64-byte P-224 DER signature was not recognised as DER for P-224")
+		t.Fatal("64-byte P-224 DER signature was not recognized as DER for P-224")
 	}
 
 	// And a genuine raw P-256 signature of the same length is still converted.

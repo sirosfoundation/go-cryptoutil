@@ -76,7 +76,7 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 			// to the pool so the pool slot is not permanently lost — the next
 			// caller will trigger a new recovery attempt and replace it.
 			s.pool.Release(session)
-			return nil, fmt.Errorf("pkcs11pool: sign failed and recovery failed: sign=%w, recover=%v", err, recoverErr)
+			return nil, fmt.Errorf("pkcs11pool: sign failed and recovery failed: sign=%w, recover=%w", err, recoverErr)
 		}
 		session = newSession
 		sig, err = s.signWith(session, digest)

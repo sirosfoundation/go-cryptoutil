@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/asn1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -767,7 +768,11 @@ func isDERSignature(b []byte) bool {
 }
 
 func isAlreadyLoggedIn(err error) bool {
-	if pe, ok := err.(pkcs11.Error); ok {
+	// errors.As, not a type assertion: a wrapped pkcs11.Error would
+	// otherwise be missed and a benign "already logged in" reported
+	// as a login failure.
+	var pe pkcs11.Error
+	if errors.As(err, &pe) {
 		return pe == pkcs11.CKR_USER_ALREADY_LOGGED_IN
 	}
 	return false

@@ -26,9 +26,14 @@ jobs:
 
       # SonarCloud needs Go coverage reports to evaluate coverage on new code.
       # Nested modules are not reached by ./... so each gets its own profile.
+      # The module list comes from discover_modules, not a literal:
+      # a hardcoded list here is the same defect as the one in the
+      # lint job, and silently leaves a new module's coverage at zero.
       - name: Generate coverage reports
         run: |
-          for d in . brainpool ecparams pkcs11pool jcs ed448; do
+          set -e
+          ./scripts/list-modules-json.sh | tr -d '[]"' | tr ',' '\n' | while read -r d; do
+            [ -n "$d" ] || continue
             (cd "$d" && go test -coverprofile=cover.out -covermode=atomic ./...)
           done
 

@@ -62,12 +62,8 @@ check-coverage: install-go-test-coverage ## Check coverage thresholds
 	${GOBIN}/go-test-coverage --config=./.testcoverage.yml
 
 .PHONY: lint
-lint: ## Run golangci-lint
-	@if command -v $(GOLINT) > /dev/null 2>&1; then \
-		$(GOLINT) run ./...; \
-	else \
-		echo "golangci-lint not installed. Run: make tools"; \
-	fi
+lint: ## Run golangci-lint on every module
+	@GOLINT=$(GOLINT) ./scripts/run-module-lint.sh
 
 .PHONY: fmt
 fmt: ## Format code

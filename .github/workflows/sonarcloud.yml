@@ -20,9 +20,23 @@ jobs:
         with:
           fetch-depth: 0
 
+      # NOT go-version-file: go.mod. The root module declares the oldest
+      # Go it supports, and on that toolchain every //go:build go1.27 file
+      # is excluded from the build - so `go test -coverprofile` never sees
+      # algorithms_mldsa.go or jwk_mldsa.go, and SonarCloud reads their
+      # lines as untested rather than as absent. That put the ML-DSA half
+      # of ForKey at 0% on an otherwise fully tested change.
+      #
+      # Coverage has to come from the build that contains the most code,
+      # which is the newest toolchain. Nothing is lost by it: the only
+      # file on the !go1.27 side is a test, and tests are not part of the
+      # coverage denominator. The compatibility of the older toolchain is
+      # what the test workflow's version matrix is for; this job measures
+      # coverage, not support.
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: '1.27.x'
+
       # setup-go exports GOTOOLCHAIN=local through $GITHUB_ENV, so it has to
       # be put back AFTER that step. brainpool asks for a newer Go than the
       # root module declares; auto lets Go fetch the toolchain a module

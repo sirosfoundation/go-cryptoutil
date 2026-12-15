@@ -70,6 +70,34 @@ func TestEveryAlgorithmHasFullySpecifiedIdentifiers(t *testing.T) {
 	}
 }
 
+// The AKP path has to work for a key from outside this module too, not
+// only for *mldsa.PublicKey. A post-quantum key type that lives in its own
+// module - the shape go-cryptoutil/ed448 already has, and the shape a
+// hardware-backed ML-DSA key would have - reaches ForKey the same way, by
+// its JWK() method, and is identified by the alg member RFC 9964 puts in an
+// AKP JWK.
+//
+// Only the refusal was covered before, which left the success path of the
+// lookup untested: a map that returned the wrong entry would not have shown.
+func TestForKeyResolvesAnExternalAKPKeyByItsAlg(t *testing.T) {
+	for alg, want := range map[string]*Algorithm{
+		"ML-DSA-44": algMLDSA44,
+		"ML-DSA-65": algMLDSA65,
+		"ML-DSA-87": algMLDSA87,
+	} {
+		got, err := NewAlgorithmRegistry().ForKey(jwkKey{jwk: map[string]any{"kty": "AKP", "alg": alg}})
+		if err != nil {
+			t.Fatalf("%s: %v", alg, err)
+		}
+		if got != want {
+			t.Fatalf("%s: got %s", alg, got.Name)
+		}
+		if got.KeyType != "AKP" {
+			t.Errorf("%s: kty %q", alg, got.KeyType)
+		}
+	}
+}
+
 // An unknown curve or parameter set must refuse rather than fall through to
 // some default: signing under a name that does not match the key is the
 // failure this package exists to prevent.

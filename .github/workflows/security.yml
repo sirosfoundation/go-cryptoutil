@@ -27,8 +27,13 @@ jobs:
       # requires while every other module stays on the baseline above.
       - name: let a module fetch the Go toolchain it requires
         run: echo "GOTOOLCHAIN=auto" >> "$GITHUB_ENV"
+      # v1.1.4 cannot type-check the Go 1.27 standard library that brainpool
+      # pulls in ("unknown field rfd in struct literal of type splicePipe",
+      # "method must have no type parameters"). Like golangci-lint, the tool
+      # carries its own go/types and has to be new enough for the toolchain
+      # the module asks for.
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - name: Run govulncheck
         run: govulncheck ./...
       - name: Run govulncheck (brainpool)

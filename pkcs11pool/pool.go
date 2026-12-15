@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"reflect"
 	"strings"
 	"sync"
 
@@ -507,7 +508,7 @@ func (p *Pool) GetCertificateForKey(ctx context.Context, sel KeySelector) (*x509
 //
 // It refuses when the keys differ and when they cannot be compared.
 func (p *Pool) GetCertificateFor(ctx context.Context, sel KeySelector, pub crypto.PublicKey) (*x509.Certificate, error) {
-	if pub == nil {
+	if nilPublicKey(pub) {
 		return nil, errors.New("pkcs11pool: no public key given to check the certificate against")
 	}
 
@@ -552,6 +553,13 @@ func (p *Pool) readObjectID(session pkcs11.SessionHandle, handle pkcs11.ObjectHa
 // Equal method - so that a caller which refuses on false also refuses on
 // "cannot tell", rather than treating an unanswerable question as a match.
 func publicKeysEqual(a, b crypto.PublicKey) bool {
+	// A typed nil has to go before the Equal call, not after. Equal starts by
+	// asserting its argument to its own concrete type, which a typed nil
+	// satisfies, and then reads a field through the nil pointer.
+	if nilPublicKey(a) || nilPublicKey(b) {
+		return false
+	}
+
 	type comparablePublicKey interface {
 		Equal(crypto.PublicKey) bool
 	}
@@ -560,6 +568,23 @@ func publicKeysEqual(a, b crypto.PublicKey) bool {
 		return false
 	}
 	return ak.Equal(b)
+}
+
+// nilPublicKey reports whether k holds no key, a typed nil included.
+//
+// A (*ecdsa.PublicKey)(nil) placed in a crypto.PublicKey is not == nil: the
+// interface carries a type, so the comparison is false and the value reaches
+// code that dereferences it.
+func nilPublicKey(k crypto.PublicKey) bool {
+	if k == nil {
+		return true
+	}
+	switch v := reflect.ValueOf(k); v.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 // --- Public key extraction ---

@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
@@ -317,6 +318,33 @@ func TestGetCertificateFor(t *testing.T) {
 	t.Run("no key to compare against is refused", func(t *testing.T) {
 		if _, err := pool.GetCertificateFor(ctx, KeyByLabel("signs-with-this"), nil); err == nil {
 			t.Error("a nil public key was accepted as a comparison")
+		}
+	})
+
+	// A typed nil is not == nil: the interface carries a type, so it slips
+	// past a plain nil check and reaches Equal, which asserts it to its own
+	// concrete type successfully and then reads a field through the nil
+	// pointer. Refusing is the documented behavior; panicking in a
+	// verification path is not.
+	t.Run("a typed-nil key is refused, not panicked on", func(t *testing.T) {
+		var nilEC *ecdsa.PublicKey
+		var nilRSA *rsa.PublicKey
+
+		for _, tc := range []struct {
+			name string
+			key  crypto.PublicKey
+		}{
+			{"ecdsa", nilEC},
+			{"rsa", nilRSA},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.key == nil {
+					t.Fatal("the test is not exercising a typed nil")
+				}
+				if _, err := pool.GetCertificateFor(ctx, KeyByLabel("signs-with-this"), tc.key); err == nil {
+					t.Error("a typed-nil public key was accepted as a comparison")
+				}
+			})
 		}
 	})
 

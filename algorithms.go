@@ -123,7 +123,7 @@ func (r *AlgorithmRegistry) ForKey(pub crypto.PublicKey) (*Algorithm, error) {
 
 	// A key type from outside this module, such as go-cryptoutil/ed448's
 	// PublicKey. The root module does not import it - that is what keeps
-	// circl out of every consumer's build - so it is recognised by the
+	// circl out of every consumer's build - so it is recognized by the
 	// same JWK() method PublicKeyToJWK already uses rather than by type.
 	//
 	// The crv member is what identifies it. Both Edwards curves report

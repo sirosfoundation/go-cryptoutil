@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// An Ed448 key reaches ForKey from outside the module, so it is recognised
+// An Ed448 key reaches ForKey from outside the module, so it is recognized
 // by its JWK() method rather than its type - the root module must not
 // import go-cryptoutil/ed448, or every consumer inherits circl.
 func TestForKeyResolvesAnExternalOKPKeyByItsCurve(t *testing.T) {

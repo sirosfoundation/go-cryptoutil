@@ -9,6 +9,7 @@ package cryptoutil
 
 import (
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -110,9 +111,10 @@ func (ext *Extensions) CheckSignatureXMLDSIG(cert *x509.Certificate, xmldsigURI 
 	// Try standard x509 signature algorithms first (works for NIST curves, RSA)
 	x509algo := xmldsigToX509Algorithm(xmldsigURI)
 	if x509algo != x509.UnknownSignatureAlgorithm {
-		err := cert.CheckSignature(x509algo, signed, signature)
-		if err == nil {
-			return nil
+		for _, candidate := range xmldsigSignatureForms(cert, x509algo, signature) {
+			if err := cert.CheckSignature(x509algo, signed, candidate); err == nil {
+				return nil
+			}
 		}
 		// Fall through to extension verifiers
 	}
@@ -132,6 +134,50 @@ func (ext *Extensions) CheckSignatureXMLDSIG(cert *x509.Certificate, xmldsigURI 
 	}
 
 	return fmt.Errorf("cryptoutil: no verifier handled XML-DSIG algorithm %q", xmldsigURI)
+}
+
+// xmldsigSignatureForms returns the encodings of an XML-DSIG signature value
+// worth offering to [x509.Certificate.CheckSignature], most likely first.
+//
+// XML-DSIG carries an ECDSA signature as the bare concatenation r||s, each
+// component zero-padded to the curve's field size (RFC 4050 section 3.3,
+// XMLDSIG 1.1 section 6.4.3). CheckSignature wants ASN.1 DER, so handing it
+// the value straight off the wire rejects every real XML-DSIG ECDSA
+// signature.
+//
+// Both readings are returned rather than one, because callers already pass
+// DER here - a certificate's own Signature field is DER - and the two forms
+// are not reliably distinguishable by inspection: a DER SEQUENCE of two short
+// INTEGERs can be exactly as long as the raw form. Offering both costs one
+// extra verification and decides nothing on its own; a signature is accepted
+// only when CheckSignature verifies it, so a forgery that parses as either
+// form still fails.
+func xmldsigSignatureForms(cert *x509.Certificate, algo x509.SignatureAlgorithm, signature []byte) [][]byte {
+	switch algo {
+	case x509.ECDSAWithSHA1, x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
+	default:
+		// RSA signature values have no alternative encoding.
+		return [][]byte{signature}
+	}
+
+	pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	if !ok || pub.Curve == nil {
+		return [][]byte{signature}
+	}
+
+	// The raw form is exactly two field elements wide. A value of any other
+	// length cannot be raw for this curve, so it is passed through untouched
+	// rather than reinterpreted.
+	size := (pub.Curve.Params().BitSize + 7) / 8
+	if len(signature) != 2*size {
+		return [][]byte{signature}
+	}
+
+	der, err := ECDSARawToASN1(signature)
+	if err != nil {
+		return [][]byte{signature}
+	}
+	return [][]byte{der, signature}
 }
 
 // xmldsigToX509Algorithm maps well-known XML-DSIG URIs to x509.SignatureAlgorithm.

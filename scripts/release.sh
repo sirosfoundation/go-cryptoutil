@@ -19,6 +19,10 @@
 # `gh workflow run release.yml --ref main -f tag=vX.Y.Z`. If the workflow fails,
 # fix the cause and re-run it; never delete or move tags.
 #
+# Tags are signed (git tag -s), so a release needs the maintainer's signing
+# key available; the script verifies each tag object actually carries a
+# signature before pushing, and rolls back if one does not.
+#
 # This script never edits go.mod files. A nested module may keep requiring an
 # older published root version: Go's minimal version selection picks the
 # highest required version in the consumer's build, which is fine. Bump a
@@ -98,11 +102,18 @@ fi
 
 created=()
 for t in "${tags[@]}"; do
-    if git tag -a "$t" -m "go-cryptoutil $version" "$commit"; then
+    if git tag -s "$t" -m "go-cryptoutil $version" "$commit"; then
         created+=("$t")
     else
         [ ${#created[@]} -eq 0 ] || git tag -d "${created[@]}" >/dev/null
-        die "could not create tag $t; rolled back"
+        die "could not create tag $t; rolled back (is the signing key available?)"
+    fi
+    # Check the object, not the exit status. This used to be "git tag -a",
+    # which ignores tag.gpgsign: the command succeeded, the config said to
+    # sign, and v0.7.0 through v0.9.1 all went out unsigned regardless.
+    if ! git cat-file tag "$t" | grep -Eq -- '^-----BEGIN (PGP SIGNATURE|SSH SIGNATURE|SIGNED MESSAGE)-----$'; then
+        git tag -d "${created[@]}" >/dev/null
+        die "tag $t carries no signature; rolled back"
     fi
 done
 git push --atomic "$REMOTE" "${tags[@]/#/refs/tags/}" \

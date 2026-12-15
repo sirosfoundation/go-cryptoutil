@@ -162,10 +162,11 @@ func sessionHandles(t *testing.T, p *Pool) []pkcs11.SessionHandle {
 // A request the signer refuses must not cost a session.
 //
 // Sign recovers and retries on error, which is right for a broken session and
-// wrong for a bad argument: PSS options, nil options or a wrong-length digest
-// would close a healthy session, open and log in a replacement, and retry
-// something that cannot succeed either time. Validation happens before
-// checkout so the recovery path only ever sees session faults.
+// wrong for a bad argument: nil options, a wrong-length digest or PSS options
+// the signer cannot honor would close a healthy session, open and log in a
+// replacement, and retry something that cannot succeed either time.
+// Validation happens before checkout so the recovery path only ever sees
+// session faults.
 func TestARefusedRequestDoesNotReplaceASession(t *testing.T) {
 	cfg := testConfig(t)
 	pool, err := New(cfg)
@@ -184,10 +185,18 @@ func TestARefusedRequestDoesNotReplaceASession(t *testing.T) {
 
 	digest := sha256.New().Sum(nil)
 	for name, call := range map[string]func() ([]byte, error){
-		"PSS options":       func() ([]byte, error) { return signer.Sign(nil, digest, &rsa.PSSOptions{Hash: crypto.SHA256}) },
 		"nil options":       func() ([]byte, error) { return signer.Sign(nil, digest, nil) },
 		"short digest":      func() ([]byte, error) { return signer.Sign(nil, digest[:16], crypto.SHA256) },
 		"unsupported SHA-1": func() ([]byte, error) { return signer.Sign(nil, make([]byte, 20), crypto.SHA1) },
+		// PSS itself is signed now, so the refusals are the requests it
+		// cannot honor: a hash with no PSS mechanism, and parameters that
+		// disagree with the digest actually handed over.
+		"PSS with SHA-1": func() ([]byte, error) {
+			return signer.Sign(nil, make([]byte, 20), &rsa.PSSOptions{Hash: crypto.SHA1})
+		},
+		"PSS hash disagrees with the digest": func() ([]byte, error) {
+			return signer.Sign(nil, digest, &rsa.PSSOptions{Hash: crypto.SHA384})
+		},
 	} {
 		if _, err := call(); err == nil {
 			t.Errorf("%s: Sign succeeded, expected a refusal", name)

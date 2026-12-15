@@ -2,12 +2,14 @@ package pkcs11pool
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,6 +149,124 @@ func TestGetCertificate(t *testing.T) {
 
 		if _, err := pool.GetCertificate(context.Background(), KeyByLabel("dupe-cert")); err == nil {
 			t.Error("expected an error when two certificates share a label")
+		}
+	})
+}
+
+// importCertificateWithPublicKey puts a self-signed certificate on the token
+// carrying the given public key and CKA_ID, signed by signerKey. Separating
+// the certified key from the signing key is what lets a test build a
+// certificate that does NOT belong to the token key it is filed under.
+func importCertificateWithPublicKey(t *testing.T, pool *Pool, label string, id []byte, cn string, pub any, signer crypto.Signer) {
+	t.Helper()
+
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, pub, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	session, err := pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Release(session)
+
+	if _, err := pool.Ctx().CreateObject(session, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_CERTIFICATE),
+		pkcs11.NewAttribute(pkcs11.CKA_CERTIFICATE_TYPE, pkcs11.CKC_X_509),
+		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
+		pkcs11.NewAttribute(pkcs11.CKA_ID, id),
+		pkcs11.NewAttribute(pkcs11.CKA_SUBJECT, parsed.RawSubject),
+		pkcs11.NewAttribute(pkcs11.CKA_VALUE, der),
+	}); err != nil {
+		t.Fatalf("CreateObject (certificate): %v", err)
+	}
+}
+
+func TestGetCertificateForKey(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	ctx := context.Background()
+
+	// A real key pair on the token. GenerateECKey sets CKA_ID to the kid on
+	// both halves, which is the binding GetCertificateForKey follows.
+	kid, _, err := pool.GenerateECKey(ctx, "P-256")
+	if err != nil {
+		t.Fatalf("GenerateECKey: %v", err)
+	}
+	keyID := []byte(kid)
+
+	tokenSigner, err := NewSigner(pool, KeyByID(keyID))
+	if err != nil {
+		t.Fatalf("NewSigner: %v", err)
+	}
+
+	t.Run("the key's own certificate is returned", func(t *testing.T) {
+		importCertificateWithPublicKey(t, pool, "matching-cert", keyID, "matching",
+			tokenSigner.Public(), tokenSigner)
+
+		cert, err := pool.GetCertificateForKey(ctx, KeyByLabel("matching-cert"))
+		if err != nil {
+			t.Fatalf("GetCertificateForKey: %v", err)
+		}
+		if cert.Subject.CommonName != "matching" {
+			t.Errorf("CommonName = %q, want %q", cert.Subject.CommonName, "matching")
+		}
+	})
+
+	t.Run("a certificate for a different key is refused", func(t *testing.T) {
+		// Filed under the token key's CKA_ID, but certifying an entirely
+		// different key. This is the case that produces signatures nobody can
+		// verify, and the one a caller cannot notice on its own.
+		other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		importCertificateWithPublicKey(t, pool, "foreign-cert", keyID, "foreign",
+			&other.PublicKey, other)
+
+		_, err = pool.GetCertificateForKey(ctx, KeyByLabel("foreign-cert"))
+		if err == nil {
+			t.Fatal("a certificate certifying a different key was accepted")
+		}
+		if !strings.Contains(err.Error(), "public keys differ") {
+			t.Errorf("error does not name the mismatch: %v", err)
+		}
+
+		// GetCertificate, which makes no such promise, still returns it.
+		if _, err := pool.GetCertificate(ctx, KeyByLabel("foreign-cert")); err != nil {
+			t.Errorf("GetCertificate should still return it unchecked: %v", err)
+		}
+	})
+
+	t.Run("a certificate whose CKA_ID matches no key is refused", func(t *testing.T) {
+		other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		importCertificateWithPublicKey(t, pool, "orphan-cert", []byte("no-such-key-id"), "orphan",
+			&other.PublicKey, other)
+
+		// The check cannot be made, so it must refuse rather than pass it
+		// through unchecked.
+		if _, err := pool.GetCertificateForKey(ctx, KeyByLabel("orphan-cert")); err == nil {
+			t.Error("a certificate whose key is not on the token was accepted")
 		}
 	})
 }

@@ -407,6 +407,93 @@ func (p *Pool) GetCertificate(ctx context.Context, sel KeySelector) (*x509.Certi
 	return p.ExtractCertificate(session, handle)
 }
 
+// GetCertificateForKey returns the certificate the selector names, but only
+// after checking that it actually belongs to the key on the token: it reads
+// the public key of the key pair the certificate is bound to and refuses
+// unless that key is the one inside the certificate.
+//
+// This is the form to reach for when the certificate will be presented
+// alongside a signature. A signer that pairs a key with someone else's
+// certificate produces signatures that cannot verify, and the mismatch is
+// otherwise only discovered by whoever tries to verify them.
+//
+// It refuses rather than guesses in every case where the check cannot be
+// made: when the certificate carries no CKA_ID, when no public key on the
+// token has that CKA_ID, and when the two public keys cannot be compared.
+//
+// The key is found by the certificate's own CKA_ID rather than by the
+// selector, because PKCS#11 binds a certificate to its key pair through that
+// attribute, and a caller's selector may well carry the certificate's label
+// rather than the key's.
+func (p *Pool) GetCertificateForKey(ctx context.Context, sel KeySelector) (*x509.Certificate, error) {
+	session, err := p.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pkcs11pool: acquire session: %w", err)
+	}
+	defer p.Release(session)
+
+	certHandle, err := p.FindCertificate(session, sel)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := p.ExtractCertificate(session, certHandle)
+	if err != nil {
+		return nil, err
+	}
+
+	keyID, err := p.readObjectID(session, certHandle)
+	if err != nil {
+		return nil, fmt.Errorf("pkcs11pool: read the certificate's CKA_ID: %w", err)
+	}
+	if len(keyID) == 0 {
+		return nil, fmt.Errorf("pkcs11pool: certificate (subject %q) carries no CKA_ID, so the key it belongs to cannot be identified", cert.Subject)
+	}
+
+	pubHandle, err := p.FindPublicKey(session, KeyByID(keyID))
+	if err != nil {
+		return nil, fmt.Errorf("pkcs11pool: no public key on the token carries the certificate's CKA_ID (%x), so the certificate cannot be checked against its key: %w", keyID, err)
+	}
+	pub, err := p.ExtractPublicKey(session, pubHandle)
+	if err != nil {
+		return nil, fmt.Errorf("pkcs11pool: read the public key with CKA_ID %x: %w", keyID, err)
+	}
+
+	if !publicKeysEqual(cert.PublicKey, pub) {
+		return nil, fmt.Errorf("pkcs11pool: the certificate with CKA_ID %x does not belong to the key with that CKA_ID: the public keys differ", keyID)
+	}
+	return cert, nil
+}
+
+// readObjectID reads CKA_ID from any object.
+func (p *Pool) readObjectID(session pkcs11.SessionHandle, handle pkcs11.ObjectHandle) ([]byte, error) {
+	attrs, err := p.ctx.GetAttributeValue(session, handle, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_ID, nil),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(attrs) == 0 {
+		return nil, nil
+	}
+	return attrs[0].Value, nil
+}
+
+// publicKeysEqual reports whether two public keys are the same key.
+//
+// It answers false when the keys cannot be compared at all - a type with no
+// Equal method - so that a caller which refuses on false also refuses on
+// "cannot tell", rather than treating an unanswerable question as a match.
+func publicKeysEqual(a, b crypto.PublicKey) bool {
+	type comparablePublicKey interface {
+		Equal(crypto.PublicKey) bool
+	}
+	ak, ok := a.(comparablePublicKey)
+	if !ok {
+		return false
+	}
+	return ak.Equal(b)
+}
+
 // --- Public key extraction ---
 
 // KeyType returns the CKA_KEY_TYPE of an object.

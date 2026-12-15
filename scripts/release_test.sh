@@ -26,6 +26,7 @@ export GNUPGHOME="$tmp/gnupg"; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
 gpg --batch --pinentry-mode loopback --passphrase "" \
     --quick-generate-key "go-cryptoutil release test <t@example.org>" default default never \
     >/dev/null 2>&1 || { echo "FAIL - could not create the test signing key"; exit 1; }
+git config gpg.format openpgp
 git config user.signingkey "$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/{print $5; exit}')"
 mkdir -p scripts brainpool ecparams
 cp "$src"/scripts/release.sh "$src"/scripts/check-nested-modules.sh "$src"/scripts/check-release-tags.sh "$src"/scripts/run-module-checks.sh "$src"/scripts/lib-modules.sh scripts/

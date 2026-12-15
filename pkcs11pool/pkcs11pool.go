@@ -58,6 +58,13 @@ func KeyByID(id []byte) KeySelector {
 	return KeySelector{ID: id}
 }
 
+// KeyByLabelAndID returns a KeySelector that matches both CKA_LABEL and
+// CKA_ID. The two conditions are ANDed, not alternatives: an object has to
+// carry this label AND this ID to match.
+func KeyByLabelAndID(label string, id []byte) KeySelector {
+	return KeySelector{Label: label, ID: id}
+}
+
 // Curve OIDs for EC key operations.
 var (
 	oidP256 = asn1.ObjectIdentifier{1, 2, 840, 10045, 3, 1, 7}

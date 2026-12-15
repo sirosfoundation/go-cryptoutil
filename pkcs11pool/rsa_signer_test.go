@@ -112,7 +112,7 @@ func TestRSASignerVerifiesWithAStandardVerifier(t *testing.T) {
 }
 
 // signRawForTest signs the bare digest with CKM_RSA_PKCS, reproducing the
-// behaviour before the DigestInfo was added.
+// behavior before the DigestInfo was added.
 func (p *Pool) signRawForTest(t *testing.T, s *Signer, digest []byte) ([]byte, error) {
 	t.Helper()
 	sess, err := p.Acquire(t.Context())

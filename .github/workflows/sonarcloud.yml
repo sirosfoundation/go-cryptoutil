@@ -24,6 +24,11 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # pkcs11pool's tests skip themselves without a PKCS#11 token, which
+      # reported its coverage as near zero rather than as untested.
+      - name: install SoftHSM2
+        run: sudo apt-get update && sudo apt-get install -y softhsm2
+
       # SonarCloud needs Go coverage reports to evaluate coverage on new code.
       # Nested modules are not reached by ./... so each gets its own profile.
       # The module list comes from discover_modules, not a literal:

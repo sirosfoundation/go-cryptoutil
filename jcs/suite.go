@@ -15,13 +15,16 @@
 package jcs
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"time"
 
+	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
+	jsonv1 "github.com/go-json-experiment/json/v1"
 	"github.com/multiformats/go-multibase"
 )
 
@@ -299,7 +302,19 @@ func validateContext(docWithoutProof, proofConfig map[string]any) error {
 	if !contextStartsWith(docCtx, proofCtx) {
 		return fmt.Errorf("document @context does not start with proof @context values")
 	}
-	// Set unsecuredDocument.@context equal to proofOptions.@context
+	// W3C vc-di-eddsa 3.3.2 Verify Proof, step 4.2: set unsecuredDocument's
+	// @context equal to the proof options' @context, after step 4.1 has
+	// checked that the document's starts with all of the proof's values in
+	// the same order.
+	//
+	// A consequence that reads like a defect and is not: entries appended
+	// after the proof's own pass the prefix check and are then dropped here,
+	// before the document is hashed, so a document whose @context has grown
+	// since signing still verifies and the returned document carries the
+	// proof's @context rather than the grown one. That is the algorithm as
+	// specified, and the W3C vectors depend on it. It applies only when the
+	// proof carries an @context at all; without one this step is skipped and
+	// an appended entry breaks verification, as it is then part of the hash.
 	docWithoutProof[keyContext] = proofCtx
 	return nil
 }
@@ -327,9 +342,120 @@ func verifySignature(docWithoutProof, proofConfig map[string]any, signatureBytes
 	return nil
 }
 
+// strictMarshalOptions is encoding/json's own behaviour, minus exactly the
+// two repairs RFC 8785 prohibits.
+//
+// One difference remains and cannot be configured away: struct tags that
+// only the experimental library defines, format: and embed. Go 1.26's
+// encoding/json ignores them as unknown options, while this encoder acts on
+// them, so a struct carrying one encodes differently or is refused. On the
+// standard library those tags are dead text, so nothing that was signed
+// through this package can have depended on them, but a document type that
+// adopts one would not round-trip a signature made before this change.
+//
+// Taking the v1 options wholesale rather than naming individual differences
+// is deliberate. The encoders disagree in more places than are easy to
+// enumerate - omitempty keeps a false or zero field, a [N]byte array
+// encodes as base64 rather than a list of numbers, a nil slice encodes as
+// [] - and every one of those changes the bytes a signature covers, so a
+// document signed before the change would stop verifying. Starting from v1
+// means a difference nobody thought of cannot alter an existing signature.
+var strictMarshalOptions = jsonv2.JoinOptions(
+	jsonv1.DefaultOptionsV1(),
+	jsontext.AllowInvalidUTF8(false),
+	jsontext.AllowDuplicateNames(false),
+)
+
+// marshalStrict encodes a value the way a signature over it requires:
+// refusing what JCS cannot represent faithfully, rather than altering it.
+//
+// The bytes always come from encoding/json, the library that produced every
+// signature this package has ever made, so no document's canonical form can
+// move. The strict encoder runs beside it purely as a validator, and its
+// output is discarded. It can therefore only cause a refusal; it can never
+// produce a different signature.
+//
+// That division matters more than it looks. The experimental library's v1
+// options reproduce its OWN v1 API, not the standard library's types: on a
+// build without the jsonv2 experiment it encodes an encoding/json.Number as
+// a quoted string, so a caller using Decoder.UseNumber would have signed
+// {"n":"3"} where every earlier signature covered {"n":3}. Taking the bytes
+// from encoding/json makes that class of difference unreachable instead of
+// leaving it to be enumerated.
+//
+// What the validator catches is what RFC 8785 prohibits and encoding/json
+// silently repairs: invalid UTF-8, which it replaces with U+FFFD, and a
+// repeated member name, of which it keeps the last. Either means the signed
+// bytes no longer determine the document that was signed.
+func marshalStrict(data any) ([]byte, error) {
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	// Validate the bytes being returned, not another serialization of the
+	// value. A MarshalJSON method is free to answer differently each time it
+	// is called, and encoding/json passes its output through untouched, so a
+	// stateful one can hand duplicates or invalid UTF-8 to the signature and
+	// a clean object to anything that marshals a second time.
+	if err := validateStrictBytes(encoded); err != nil {
+		return nil, err
+	}
+	// The value as well, because the bytes cannot show invalid UTF-8 that
+	// encoding/json had already replaced with U+FFFD before they existed:
+	// in a plain Go string, in a typed string used as a map key, or in what
+	// a MarshalText method returned.
+	//
+	// These two checks are not of equal strength, and the difference is
+	// worth stating rather than discovering.
+	//
+	// The bytes check is a guarantee: what it inspects is exactly what gets
+	// signed, so no signature this package makes can cover a duplicate
+	// member name or invalid UTF-8.
+	//
+	// The value check is best effort. It asks a second library what the
+	// value means, and the two do not always agree: encoding/json prefers
+	// MarshalJSON then MarshalText, while this one prefers MarshalJSONTo, so
+	// a type implementing MarshalText and MarshalJSONTo is read differently
+	// by each. A marshaler that answers differently on each call splits them
+	// too. Both are specific to a standard library that predates the v2
+	// implementation: from Go 1.27 encoding/json IS that implementation,
+	// the two agree on which method to call, and the split does not arise.
+	// In those cases input that encoding/json repaired on the way into
+	// the bytes - invalid UTF-8 becoming U+FFFD - is not refused.
+	//
+	// What it costs is bounded by what the caller hands in, on both sides.
+	// A document parsed from JSON holds no marshalers, so nothing in it can
+	// split the two libraries: for bytes off the wire, which is how a
+	// verifier normally receives one, the guarantee above is the whole
+	// story. A document built from Go values is a different matter, and
+	// verification is not exempt. Sign {"k":"a\uFFFDb"}, then hand Verify
+	// the same document with that value replaced by a type the libraries
+	// read differently, and the signature still checks out, because the
+	// document really does canonicalize to the signed bytes. An application
+	// that verifies such a value and then re-serializes it with the other
+	// library acts on content it did not verify.
+	//
+	// Closing that means taking parsed JSON rather than any, so no
+	// caller-supplied marshaler is in the loop. It is an interface change,
+	// not a validation one.
+	if _, err := jsonv2.Marshal(data, strictMarshalOptions); err != nil {
+		return nil, err
+	}
+	return encoded, nil
+}
+
+// validateStrictBytes refuses JSON that RFC 8785 prohibits: a repeated
+// member name at any depth, or invalid UTF-8. It works on a copy, since
+// canonicalizing rewrites the value in place and the caller keeps the
+// original bytes.
+func validateStrictBytes(encoded []byte) error {
+	value := jsontext.Value(bytes.Clone(encoded))
+	return value.Canonicalize()
+}
+
 // Canonicalize applies JSON Canonicalization Scheme (RFC 8785) to the input.
 func Canonicalize(data any) ([]byte, error) {
-	jsonBytes, err := json.Marshal(data)
+	jsonBytes, err := marshalStrict(data)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal to JSON: %w", err)
 	}
@@ -348,7 +474,7 @@ func toMap(data any) (map[string]any, error) {
 		return m, nil
 	}
 
-	jsonBytes, err := json.Marshal(data)
+	jsonBytes, err := marshalStrict(data)
 	if err != nil {
 		return nil, err
 	}
@@ -439,7 +565,7 @@ func isJSONNull(v any) bool {
 	if v == nil {
 		return true
 	}
-	b, err := json.Marshal(v)
+	b, err := marshalStrict(v)
 	return err == nil && string(b) == "null"
 }
 

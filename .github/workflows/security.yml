@@ -17,20 +17,37 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Set up Go
-        uses: actions/setup-go@v7
+      # The action installs and runs govulncheck itself. It replaces a
+      # "go install golang.org/x/vuln/cmd/govulncheck@..." that built the tool
+      # with the baseline Go from the root go.mod - and a tool built with
+      # go1.26 cannot type-check the 1.27 standard library brainpool pulls in:
+      # "package requires newer Go version go1.27 (application built with
+      # go1.26)". GOTOOLCHAIN does not reach that; it fetches a toolchain for
+      # the go command, not for an already-built binary.
+      - name: govulncheck (root)
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with:
-          go-version-file: go.mod
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
-      - name: Run govulncheck
-        run: govulncheck ./...
-      - name: Run govulncheck (brainpool)
-        working-directory: brainpool
-        run: govulncheck ./...
-      - name: Run govulncheck (ed448)
-        working-directory: ed448
-        run: govulncheck ./...
+          # govulncheck carries its own go/types, so it has to be BUILT with a
+          # Go new enough for the module it reads. brainpool targets 1.27.
+          go-version-input: "1.27.x"
+          work-dir: "."
+          repo-checkout: false
+      - name: govulncheck (brainpool)
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          # govulncheck carries its own go/types, so it has to be BUILT with a
+          # Go new enough for the module it reads. brainpool targets 1.27.
+          go-version-input: "1.27.x"
+          work-dir: brainpool
+          repo-checkout: false
+      - name: govulncheck (ed448)
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          # govulncheck carries its own go/types, so it has to be BUILT with a
+          # Go new enough for the module it reads. brainpool targets 1.27.
+          go-version-input: "1.27.x"
+          work-dir: ed448
+          repo-checkout: false
 
   dependency-review:
     name: Dependency Review

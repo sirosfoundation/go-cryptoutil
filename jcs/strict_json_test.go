@@ -9,10 +9,10 @@ import (
 	"crypto/rand"
 	encjson "encoding/json"
 	"reflect"
+	"testing"
 
 	jsonv2 "github.com/go-json-experiment/json"
 	"github.com/go-json-experiment/json/jsontext"
-	"testing"
 )
 
 func strictKeys(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
@@ -168,7 +168,7 @@ func TestVerifyRefusesADuplicateMemberUnderAValidProof(t *testing.T) {
 		t.Fatalf("Marshal: %v", err)
 	}
 	if !bytes.HasPrefix(body, []byte("{")) {
-		t.Fatalf("signed document marshalled as %s", body)
+		t.Fatalf("signed document marshaled as %s", body)
 	}
 	// An earlier role=admin, so the last value is still the signed one.
 	withDuplicate := append([]byte(`{"role":"admin",`), body[1:]...)
@@ -210,7 +210,7 @@ func TestStrictMarshalMatchesEncodingJSON(t *testing.T) {
 		"json.Number": map[string]any{"n": encjson.Number("3"), "f": encjson.Number("1.5")},
 		"embed tag": struct {
 			Name  string         `json:"name"`
-			Extra map[string]any `json:",embed"`
+			Extra map[string]any `json:",embed"` //nolint:staticcheck // SA5008: an unknown tag option is exactly what this case feeds in
 		}{Name: "x", Extra: map[string]any{"k": "v"}},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -87,6 +87,13 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # setup-go exports GOTOOLCHAIN=local through $GITHUB_ENV, which beats a
+      # job-level env:, so it has to be put back AFTER that step. brainpool
+      # asks for a newer Go than the root module declares; auto lets Go fetch
+      # the toolchain a module requires while every other module stays on the
+      # baseline installed above.
+      - name: let a module fetch the Go toolchain it requires
+        run: echo "GOTOOLCHAIN=auto" >> "$GITHUB_ENV"
 
       - name: Check module tags (all present, one commit, on main)
         env:

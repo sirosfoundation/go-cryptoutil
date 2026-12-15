@@ -103,31 +103,72 @@ func (p *Pool) ExtractEdwardsPublicKey(session pkcs11.SessionHandle, handle pkcs
 	if len(raw) == 0 {
 		return nil, "", fmt.Errorf("pkcs11pool: Edwards key has empty CKA_EC_POINT")
 	}
+
 	// PKCS#11 v3.0 says CKA_EC_POINT for an Edwards key is the public key
 	// bytes wrapped in an OCTET STRING, but tokens are not consistent about
 	// the wrapper, so unwrap it only when it is really there.
-	var unwrapped []byte
-	if rest, err := asn1.Unmarshal(raw, &unwrapped); err == nil && len(rest) == 0 {
-		raw = unwrapped
+	//
+	pub, err := edwardsPublicKeyFromPoint(curve, raw)
+	if err != nil {
+		return nil, "", err
+	}
+	return pub, curve, nil
+}
+
+// edwardsPublicKeyFromPoint turns a CKA_EC_POINT into a public key.
+//
+// The length decides whether the point is wrapped, and it has to be checked
+// FIRST: a raw key is just 32 or 57 bytes with no structure, so one can
+// legitimately begin 0x04 followed by its own length and parse as a perfectly
+// good OCTET STRING. 041ece2a6b731ce1d24927fa80de1224f26cf76b3bf35581045ab-
+// 5027d0dffcf is a valid Ed25519 key that "unwraps" to 30 bytes. Unwrapping
+// whatever parses would corrupt about one key in 8000 - rare enough to pass
+// every test and fail in production.
+func edwardsPublicKeyFromPoint(curve edwardsCurve, raw []byte) (crypto.PublicKey, error) {
+	want, err := edwardsKeySize(curve)
+	if err != nil {
+		return nil, err
 	}
 
+	if len(raw) != want {
+		var unwrapped []byte
+		if rest, err := asn1.Unmarshal(raw, &unwrapped); err == nil && len(rest) == 0 {
+			raw = unwrapped
+		}
+	}
+	if len(raw) != want {
+		return nil, fmt.Errorf("pkcs11pool: %s public key is %d bytes, want %d", curve, len(raw), want)
+	}
+
+	if curve == edwardsEd25519 {
+		return ed25519.PublicKey(append([]byte(nil), raw...)), nil
+	}
+	return append([]byte(nil), raw...), nil
+}
+
+// edwardsKeySize gives the public key length for a curve, per RFC 8032
+// (Ed448 is 57 bytes, not 56).
+func edwardsKeySize(curve edwardsCurve) (int, error) {
 	switch curve {
 	case edwardsEd25519:
-		if len(raw) != ed25519.PublicKeySize {
-			return nil, "", fmt.Errorf("pkcs11pool: Ed25519 public key is %d bytes, want %d", len(raw), ed25519.PublicKeySize)
-		}
-		return ed25519.PublicKey(append([]byte(nil), raw...)), curve, nil
+		return ed25519.PublicKeySize, nil
 	case edwardsEd448:
-		if len(raw) != ed448PublicKeySize {
-			return nil, "", fmt.Errorf("pkcs11pool: Ed448 public key is %d bytes, want %d", len(raw), ed448PublicKeySize)
-		}
-		return append([]byte(nil), raw...), curve, nil
+		return ed448PublicKeySize, nil
 	default:
-		return nil, "", fmt.Errorf("pkcs11pool: unsupported Edwards curve %q", curve)
+		return 0, fmt.Errorf("pkcs11pool: unsupported Edwards curve %q", curve)
 	}
 }
 
-// SignEdDSA signs a message with CKM_EDDSA.
+// SignEdDSA signs a message with CKM_EDDSA and no mechanism parameters,
+// which selects PureEdDSA.
+//
+// Ed25519 only: absent parameters are what tokens accept for pure Ed25519,
+// but Ed448 implementations read phFlag and the context out of a
+// CK_EDDSA_PARAMS, and miekg/pkcs11 v1.1.2 cannot build that struct - it
+// carries a pointer, and the library models no such parameter type. Signing
+// an Ed448 key here would work on SoftHSM, which does not enforce it, and
+// fail on a token that does; the caller is refused before a session is taken
+// instead. See issue #73.
 //
 // The argument is the MESSAGE, not a digest: PureEdDSA hashes internally
 // (RFC 8032 section 4), which is also why crypto.Signer implementations for

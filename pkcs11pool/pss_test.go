@@ -109,6 +109,7 @@ func TestRSAPSSAndPKCS1v15AreNotInterchangeable(t *testing.T) {
 
 func TestPSSMechanismRefusesBadRequests(t *testing.T) {
 	sha256Digest := sha256Sum([]byte("x"))
+	const modBits = 2048
 
 	for _, tc := range []struct {
 		name   string
@@ -137,9 +138,25 @@ func TestPSSMechanismRefusesBadRequests(t *testing.T) {
 			digest: sha256Digest,
 			opts:   &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: -7},
 		},
+		{
+			// crypto.Hash.Size panics for a hash that was never registered,
+			// so this has to be refused by the supported-hash switch rather
+			// than reached by a length check.
+			name:   "a hash value that was never registered",
+			digest: sha256Digest,
+			opts:   &rsa.PSSOptions{Hash: crypto.Hash(255), SaltLength: rsa.PSSSaltLengthEqualsHash},
+		},
+		{
+			// 2048-bit modulus, SHA-256: emLen 256, so the salt can be at
+			// most 256-32-2 = 222 bytes. The token would refuse 223, and
+			// Sign would read that refusal as a broken session.
+			name:   "salt too large for the modulus",
+			digest: sha256Digest,
+			opts:   &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: 223},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := pssMechanism(tc.digest, tc.opts); err == nil {
+			if _, err := pssMechanism(tc.digest, tc.opts, modBits); err == nil {
 				t.Fatal("accepted a request it must refuse")
 			}
 		})
@@ -174,3 +191,16 @@ func TestPSSSaltLength(t *testing.T) {
 func sha256Sum(b []byte) []byte { s := sha256.Sum256(b); return s[:] }
 func sha384Sum(b []byte) []byte { s := sha512.Sum384(b); return s[:] }
 func sha512Sum(b []byte) []byte { s := sha512.Sum512(b); return s[:] }
+
+// The largest salt the key can take must still be accepted: an off-by-one in
+// the bound would silently cap PSS below what RFC 8017 allows.
+func TestPSSMechanismAcceptsTheLargestFittingSalt(t *testing.T) {
+	const modBits = 2048
+	maxSalt := (modBits-1+7)/8 - crypto.SHA256.Size() - 2
+	if maxSalt != 222 {
+		t.Fatalf("bound arithmetic drifted: got %d, want 222", maxSalt)
+	}
+	if _, err := pssMechanism(sha256Sum([]byte("x")), &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: maxSalt}, modBits); err != nil {
+		t.Fatalf("refused the largest salt that fits: %v", err)
+	}
+}

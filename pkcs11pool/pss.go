@@ -15,15 +15,16 @@ import (
 // they have to agree with the digest actually handed over. A mismatch there
 // is not caught by the token - it signs whatever it is given under whatever
 // it was told - so the digest length is checked against the named hash here.
-func pssMechanism(digest []byte, opts *rsa.PSSOptions) ([]*pkcs11.Mechanism, error) {
+func pssMechanism(digest []byte, opts *rsa.PSSOptions, modBits int) ([]*pkcs11.Mechanism, error) {
 	h := opts.Hash
 	if h == 0 {
 		return nil, fmt.Errorf("pkcs11pool: PSS options name no hash")
 	}
-	if len(digest) != h.Size() {
-		return nil, fmt.Errorf("pkcs11pool: digest is %d bytes, but %v produces %d", len(digest), h, h.Size())
-	}
 
+	// The supported-hash switch comes FIRST. crypto.Hash.Size panics for a
+	// hash that was never registered, so checking the digest length against
+	// an arbitrary crypto.Hash value would crash the caller instead of
+	// returning the error two lines below.
 	var hashAlg, mgf uint
 	switch h {
 	case crypto.SHA256:
@@ -36,9 +37,22 @@ func pssMechanism(digest []byte, opts *rsa.PSSOptions) ([]*pkcs11.Mechanism, err
 		return nil, fmt.Errorf("pkcs11pool: unsupported PSS hash %v", h)
 	}
 
+	if len(digest) != h.Size() {
+		return nil, fmt.Errorf("pkcs11pool: digest is %d bytes, but %v produces %d", len(digest), h, h.Size())
+	}
+
 	salt, err := pssSaltLength(opts, h)
 	if err != nil {
 		return nil, err
+	}
+
+	// RFC 8017 section 9.1.1 step 3: emLen must be at least hLen + sLen + 2,
+	// where emLen counts the bits of the modulus less one. A salt past that
+	// is a request the key cannot satisfy, and the token is where it would
+	// otherwise be caught - too late, because Sign reads a refusal from the
+	// token as a broken session and churns it.
+	if maxSalt := (modBits-1+7)/8 - h.Size() - 2; maxSalt < 0 || salt > uint(maxSalt) {
+		return nil, fmt.Errorf("pkcs11pool: a %d-byte salt does not fit a %d-bit key with %v (at most %d)", salt, modBits, h, maxSalt)
 	}
 
 	return []*pkcs11.Mechanism{

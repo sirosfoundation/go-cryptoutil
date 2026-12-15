@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/asn1"
+	"encoding/hex"
+	"errors"
 	"testing"
 
 	"github.com/miekg/pkcs11"
@@ -51,7 +53,18 @@ func generateEdwardsKey(t *testing.T, p *Pool, label string, oid asn1.ObjectIden
 			pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
 		})
 	if err != nil {
-		t.Skipf("token cannot generate an Edwards key pair for %v (%v); skipping", oid, err)
+		// Only a token that genuinely lacks the mechanism is grounds for a
+		// skip. Treating every error that way would turn a wrong template,
+		// a bad mechanism constant or a dead session into a green run with
+		// all three Edwards tests silently skipped.
+		var pErr pkcs11.Error
+		if errors.As(err, &pErr) && (pErr == pkcs11.CKR_MECHANISM_INVALID ||
+			pErr == pkcs11.CKR_FUNCTION_NOT_SUPPORTED ||
+			pErr == pkcs11.CKR_CURVE_NOT_SUPPORTED ||
+			pErr == pkcs11.CKR_ATTRIBUTE_VALUE_INVALID) {
+			t.Skipf("token does not support Edwards keys on %v (%v); skipping", oid, pErr)
+		}
+		t.Fatalf("GenerateKeyPair for %v: %v", oid, err)
 	}
 	return pubHandle
 }
@@ -100,13 +113,13 @@ func TestEd25519SignerVerifiesWithAStandardVerifier(t *testing.T) {
 	}
 }
 
-// Ed448 is verified by the token itself rather than by a Go implementation:
-// the standard library has no Ed448, and this module deliberately keeps its
-// single dependency rather than pulling one in for a test. That proves the
-// plumbing - the right key, the right mechanism, the message passed through
-// unhashed - but NOT interoperability with a third-party Ed448 verifier,
-// which is a weaker claim than the Ed25519 test above makes.
-func TestEd448SignerProducesASignatureTheTokenAccepts(t *testing.T) {
+// Ed448 keys are read from the token, but signing with one is refused: it
+// needs a CK_EDDSA_PARAMS that miekg/pkcs11 v1.1.2 cannot build. The refusal
+// is the point. On SoftHSM, which does not enforce the parameter, signing
+// would appear to work and would then fail on a token that does - and that
+// failure would reach Sign's recovery path and churn a healthy session.
+// Tracked in #73.
+func TestEd448KeyIsReadButSigningIsRefused(t *testing.T) {
 	cfg := testConfig(t)
 	pool, err := New(cfg)
 	if err != nil {
@@ -114,7 +127,7 @@ func TestEd448SignerProducesASignatureTheTokenAccepts(t *testing.T) {
 	}
 	defer pool.Close()
 
-	pubHandle := generateEdwardsKey(t, pool, "ed448-standard", oidEd448)
+	generateEdwardsKey(t, pool, "ed448-standard", oidEd448)
 
 	signer, err := NewSigner(pool, KeyByLabel("ed448-standard"))
 	if err != nil {
@@ -132,30 +145,8 @@ func TestEd448SignerProducesASignatureTheTokenAccepts(t *testing.T) {
 		t.Errorf("Algorithm() = %q, want EdDSA", got)
 	}
 
-	message := []byte("the message itself, not a digest of it")
-	sig, err := signer.Sign(rand.Reader, message, crypto.Hash(0))
-	if err != nil {
-		t.Fatalf("Sign: %v", err)
-	}
-
-	sess, err := pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer pool.Release(sess)
-
-	verify := func(msg []byte) error {
-		if err := pool.ctx.VerifyInit(sess, []*pkcs11.Mechanism{pkcs11.NewMechanism(ckmEDDSA, nil)}, pubHandle); err != nil {
-			return err
-		}
-		return pool.ctx.Verify(sess, msg, sig)
-	}
-
-	if err := verify(message); err != nil {
-		t.Fatalf("the token rejected its own Ed448 signature: %v", err)
-	}
-	if err := verify([]byte("a different message")); err == nil {
-		t.Fatal("the signature verified over a message it was not made over")
+	if _, err := signer.Sign(rand.Reader, []byte("a message"), crypto.Hash(0)); err == nil {
+		t.Fatal("Sign produced an Ed448 signature; it must refuse until CK_EDDSA_PARAMS is supported")
 	}
 }
 
@@ -231,5 +222,59 @@ func TestEdwardsCurveFromParams(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// ed25519.Options reports HashFunc() == 0 whether or not it carries a
+// context, so a context would slip past the pre-hash check and be dropped.
+// The caller would get a plain Ed25519 signature that does not verify under
+// the options it asked for, which is worse than an error.
+func TestEd25519ctxIsRefused(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	generateEdwardsKey(t, pool, "ed25519-ctx", oidEd25519)
+
+	signer, err := NewSigner(pool, KeyByLabel("ed25519-ctx"))
+	if err != nil {
+		t.Fatalf("NewSigner: %v", err)
+	}
+
+	message := []byte("a message")
+	if _, err := signer.Sign(rand.Reader, message, &ed25519.Options{Context: "protocol-a"}); err == nil {
+		t.Fatal("Sign accepted an Ed25519ctx request and would have dropped the context")
+	}
+	// An empty context is plain Ed25519 and must still work, or the check
+	// above is just refusing every ed25519.Options.
+	if _, err := signer.Sign(rand.Reader, message, &ed25519.Options{}); err != nil {
+		t.Errorf("Sign refused plain ed25519.Options: %v", err)
+	}
+}
+
+// The unwrap heuristic must not corrupt a raw key that happens to parse as an
+// OCTET STRING. This one is a valid Ed25519 public key beginning 0x04 0x1e.
+func TestEdwardsPointThatLooksLikeAnOctetString(t *testing.T) {
+	raw, err := hex.DecodeString("041ece2a6b731ce1d24927fa80de1224f26cf76b3bf35581045ab5027d0dffcf")
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(raw) != ed25519.PublicKeySize {
+		t.Fatalf("fixture is %d bytes, want %d", len(raw), ed25519.PublicKeySize)
+	}
+	// It really does parse as an OCTET STRING - that is the trap.
+	var unwrapped []byte
+	if rest, err := asn1.Unmarshal(raw, &unwrapped); err != nil || len(rest) != 0 {
+		t.Fatalf("fixture no longer parses as an OCTET STRING, so it tests nothing: %v", err)
+	}
+	if len(unwrapped) == ed25519.PublicKeySize {
+		t.Fatal("fixture unwraps to a full-size key, so it tests nothing")
+	}
+
+	if _, err := edwardsPublicKeyFromPoint(edwardsEd25519, raw); err != nil {
+		t.Fatalf("a valid raw key that parses as an OCTET STRING was rejected: %v", err)
 	}
 }

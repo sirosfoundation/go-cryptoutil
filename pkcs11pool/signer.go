@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"fmt"
 	"io"
@@ -191,6 +192,15 @@ func (s *Signer) prepare(digest []byte, opts crypto.SignerOpts) ([]byte, []*pkcs
 		return digest, nil, nil
 
 	case ckkECEdwards:
+		// Ed448 needs a CK_EDDSA_PARAMS that miekg/pkcs11 v1.1.2 cannot
+		// build. Refusing here, before a session is taken, is the whole
+		// point: a token that enforces the parameter would fail the Sign
+		// instead, and Sign reads a failure as a broken session - closing a
+		// healthy one, logging in again, and retrying something that cannot
+		// succeed either time. See issue #73.
+		if s.edCurve != edwardsEd25519 {
+			return nil, nil, fmt.Errorf("pkcs11pool: signing with %s is not supported yet: CKM_EDDSA needs CK_EDDSA_PARAMS, which miekg/pkcs11 cannot build", s.edCurve)
+		}
 		// PureEdDSA hashes the message itself (RFC 8032 section 4), which is
 		// why crypto.Signer implementations for Ed25519 are called with
 		// crypto.Hash(0). A caller that pre-hashed would have this sign the
@@ -199,13 +209,29 @@ func (s *Signer) prepare(digest []byte, opts crypto.SignerOpts) ([]byte, []*pkcs
 		if opts != nil && opts.HashFunc() != crypto.Hash(0) {
 			return nil, nil, fmt.Errorf("pkcs11pool: EdDSA signs the message, not a %v digest: pass crypto.Hash(0)", opts.HashFunc())
 		}
+		// ed25519.Options reports HashFunc() == 0 for Ed25519ctx as well as
+		// for pure Ed25519, so the check above lets a context through. The
+		// context changes what gets signed (RFC 8032 section 5.1), and this
+		// mechanism call does not carry one, so honouring the request is
+		// impossible and ignoring it would hand back a plain signature that
+		// fails to verify under the options the caller asked for.
+		if ed, ok := opts.(*ed25519.Options); ok && ed.Context != "" {
+			return nil, nil, fmt.Errorf("pkcs11pool: Ed25519ctx is not supported: a context cannot be passed to CKM_EDDSA here")
+		}
 		return digest, nil, nil
 
 	case pkcs11.CKK_RSA:
 		if pss, ok := opts.(*rsa.PSSOptions); ok {
 			// CKM_RSA_PKCS_PSS takes the bare digest; the hash travels in
-			// the mechanism parameters instead of a DigestInfo.
-			mech, err := pssMechanism(digest, pss)
+			// the mechanism parameters instead of a DigestInfo. The key's
+			// size goes along because a salt too large for the modulus is a
+			// bad request, and it has to be caught here rather than by the
+			// token, whose refusal Sign would read as a broken session.
+			pub, ok := s.publicKey.(*rsa.PublicKey)
+			if !ok {
+				return nil, nil, fmt.Errorf("pkcs11pool: PSS requested for a %T key", s.publicKey)
+			}
+			mech, err := pssMechanism(digest, pss, pub.N.BitLen())
 			if err != nil {
 				return nil, nil, err
 			}

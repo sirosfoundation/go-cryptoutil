@@ -342,7 +342,7 @@ func verifySignature(docWithoutProof, proofConfig map[string]any, signatureBytes
 	return nil
 }
 
-// strictMarshalOptions is encoding/json's own behaviour, minus exactly the
+// strictMarshalOptions is encoding/json's own behavior, minus exactly the
 // two repairs RFC 8785 prohibits.
 //
 // One difference remains and cannot be configured away: struct tags that

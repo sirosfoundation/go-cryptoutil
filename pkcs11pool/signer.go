@@ -212,7 +212,7 @@ func (s *Signer) prepare(digest []byte, opts crypto.SignerOpts) ([]byte, []*pkcs
 		// ed25519.Options reports HashFunc() == 0 for Ed25519ctx as well as
 		// for pure Ed25519, so the check above lets a context through. The
 		// context changes what gets signed (RFC 8032 section 5.1), and this
-		// mechanism call does not carry one, so honouring the request is
+		// mechanism call does not carry one, so honoring the request is
 		// impossible and ignoring it would hand back a plain signature that
 		// fails to verify under the options the caller asked for.
 		if ed, ok := opts.(*ed25519.Options); ok && ed.Context != "" {

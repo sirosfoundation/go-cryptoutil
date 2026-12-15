@@ -23,6 +23,12 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # setup-go exports GOTOOLCHAIN=local through $GITHUB_ENV, so it has to
+      # be put back AFTER that step. brainpool asks for a newer Go than the
+      # root module declares; auto lets Go fetch the toolchain a module
+      # requires while every other module stays on the baseline above.
+      - name: let a module fetch the Go toolchain it requires
+        run: echo "GOTOOLCHAIN=auto" >> "$GITHUB_ENV"
 
       # pkcs11pool's tests skip themselves without a PKCS#11 token, which
       # reported its coverage as near zero rather than as untested.

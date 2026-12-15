@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/asn1"
 	"encoding/hex"
 	"errors"
@@ -324,6 +325,86 @@ func (p *Pool) FindPublicKey(session pkcs11.SessionHandle, sel KeySelector) (pkc
 		return 0, fmt.Errorf("pkcs11pool: public key not found (label=%q, id=%x)", sel.Label, sel.ID)
 	}
 	return handles[0], nil
+}
+
+// FindCertificate locates an X.509 certificate object by selector in the given
+// session.
+//
+// Unlike FindPrivateKey and FindPublicKey, which return the first match, this
+// refuses an ambiguous selector. A caller asking for "the signing certificate"
+// gets either the one it meant or an error: silently picking the first of
+// several, and so signing under a certificate that does not match the key,
+// is a worse outcome than a clear failure. An empty selector matches every
+// certificate on the token and is refused for the same reason.
+func (p *Pool) FindCertificate(session pkcs11.SessionHandle, sel KeySelector) (pkcs11.ObjectHandle, error) {
+	template := []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_CERTIFICATE),
+		pkcs11.NewAttribute(pkcs11.CKA_CERTIFICATE_TYPE, pkcs11.CKC_X_509),
+	}
+	if sel.Label != "" {
+		template = append(template, pkcs11.NewAttribute(pkcs11.CKA_LABEL, sel.Label))
+	}
+	if sel.ID != nil {
+		template = append(template, pkcs11.NewAttribute(pkcs11.CKA_ID, sel.ID))
+	}
+
+	if err := p.ctx.FindObjectsInit(session, template); err != nil {
+		return 0, fmt.Errorf("pkcs11pool: find init (certificate): %w", err)
+	}
+	defer p.ctx.FindObjectsFinal(session) //nolint:errcheck
+
+	// Two, not one: the second match is read only to detect ambiguity.
+	handles, _, err := p.ctx.FindObjects(session, 2)
+	if err != nil {
+		return 0, fmt.Errorf("pkcs11pool: find objects (certificate): %w", err)
+	}
+	switch len(handles) {
+	case 0:
+		return 0, fmt.Errorf("pkcs11pool: certificate not found (label=%q, id=%x)", sel.Label, sel.ID)
+	case 1:
+		return handles[0], nil
+	default:
+		return 0, fmt.Errorf("pkcs11pool: certificate selector matches more than one certificate (label=%q, id=%x); narrow it", sel.Label, sel.ID)
+	}
+}
+
+// ExtractCertificate reads CKA_VALUE from a certificate object and parses the
+// DER it holds.
+func (p *Pool) ExtractCertificate(session pkcs11.SessionHandle, handle pkcs11.ObjectHandle) (*x509.Certificate, error) {
+	attrs, err := p.ctx.GetAttributeValue(session, handle, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_VALUE, nil),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("pkcs11pool: read CKA_VALUE: %w", err)
+	}
+	if len(attrs) == 0 || len(attrs[0].Value) == 0 {
+		return nil, errors.New("pkcs11pool: certificate object carries an empty CKA_VALUE")
+	}
+	cert, err := x509.ParseCertificate(attrs[0].Value)
+	if err != nil {
+		return nil, fmt.Errorf("pkcs11pool: parse certificate: %w", err)
+	}
+	return cert, nil
+}
+
+// GetCertificate finds a certificate on the token by selector and returns it
+// parsed, acquiring and releasing a session of its own.
+//
+// This is the counterpart of NewSigner for callers that read their signing
+// certificate from the token rather than from a file: pair it with
+// KeyByID(sel.ID) to get the certificate issued for that key.
+func (p *Pool) GetCertificate(ctx context.Context, sel KeySelector) (*x509.Certificate, error) {
+	session, err := p.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pkcs11pool: acquire session: %w", err)
+	}
+	defer p.Release(session)
+
+	handle, err := p.FindCertificate(session, sel)
+	if err != nil {
+		return nil, err
+	}
+	return p.ExtractCertificate(session, handle)
 }
 
 // --- Public key extraction ---

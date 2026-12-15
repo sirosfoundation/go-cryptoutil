@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
+	"slices"
 	"testing"
 
 	"github.com/miekg/pkcs11"
@@ -141,5 +142,64 @@ func TestRSASignerRejectsPSSAndUnknownHash(t *testing.T) {
 	}
 	if _, err := pkcs1v15DigestInfo(digest, nil); err == nil {
 		t.Error("nil opts must be refused")
+	}
+}
+
+// sessionHandles returns the pool's handles, sorted, with every one returned.
+func sessionHandles(t *testing.T, p *Pool) []pkcs11.SessionHandle {
+	t.Helper()
+	held := make([]pkcs11.SessionHandle, 0, p.PoolSize())
+	for range p.PoolSize() {
+		h, err := p.Acquire(t.Context())
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		held = append(held, h)
+	}
+	for _, h := range held {
+		p.Release(h)
+	}
+	slices.Sort(held)
+	return held
+}
+
+// A request the signer refuses must not cost a session.
+//
+// Sign recovers and retries on error, which is right for a broken session and
+// wrong for a bad argument: PSS options, nil options or a wrong-length digest
+// would close a healthy session, open and log in a replacement, and retry
+// something that cannot succeed either time. Validation happens before
+// checkout so the recovery path only ever sees session faults.
+func TestARefusedRequestDoesNotReplaceASession(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	generateRSAKey(t, pool, "rsa-no-churn")
+	signer, err := NewSigner(pool, KeyByLabel("rsa-no-churn"))
+	if err != nil {
+		t.Fatalf("NewSigner: %v", err)
+	}
+
+	before := sessionHandles(t, pool)
+
+	digest := sha256.New().Sum(nil)
+	for name, call := range map[string]func() ([]byte, error){
+		"PSS options":       func() ([]byte, error) { return signer.Sign(nil, digest, &rsa.PSSOptions{Hash: crypto.SHA256}) },
+		"nil options":       func() ([]byte, error) { return signer.Sign(nil, digest, nil) },
+		"short digest":      func() ([]byte, error) { return signer.Sign(nil, digest[:16], crypto.SHA256) },
+		"unsupported SHA-1": func() ([]byte, error) { return signer.Sign(nil, make([]byte, 20), crypto.SHA1) },
+	} {
+		if _, err := call(); err == nil {
+			t.Errorf("%s: Sign succeeded, expected a refusal", name)
+		}
+	}
+
+	after := sessionHandles(t, pool)
+	if !slices.Equal(before, after) {
+		t.Errorf("a refused request replaced a session: %v -> %v", before, after)
 	}
 }

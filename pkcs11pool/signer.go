@@ -62,12 +62,31 @@ func (s *Signer) Public() crypto.PublicKey {
 // signs the digest, and returns the session. On failure, it attempts
 // session recovery and retries once.
 func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	// Build the block to sign BEFORE taking a session.
+	//
+	// A refused hash, PSS options or a wrong-length digest is a fault in the
+	// request, not in the session. Discovering it after checkout would send
+	// it down the recovery path below: a healthy session closed and replaced,
+	// a fresh login, and a retry of something that cannot succeed either
+	// time. In a pool that is session churn caused by a bad caller.
+	block := digest
+	if s.keyType == pkcs11.CKK_RSA {
+		// CKM_RSA_PKCS pads and nothing else, so the DigestInfo is built
+		// here. Without it the token signs a bare digest and the result,
+		// though well-formed, verifies nowhere.
+		wrapped, err := pkcs1v15DigestInfo(digest, opts)
+		if err != nil {
+			return nil, err
+		}
+		block = wrapped
+	}
+
 	session, err := s.pool.Acquire(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("pkcs11pool: acquire: %w", err)
 	}
 
-	sig, err := s.signWith(session, digest, opts)
+	sig, err := s.signWith(session, block)
 	if err != nil {
 		// Attempt session recovery and retry.
 		newSession, recoverErr := s.pool.RecoverSession(session)
@@ -79,7 +98,7 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 			return nil, fmt.Errorf("pkcs11pool: sign failed and recovery failed: sign=%w, recover=%w", err, recoverErr)
 		}
 		session = newSession
-		sig, err = s.signWith(session, digest, opts)
+		sig, err = s.signWith(session, block)
 		if err != nil {
 			s.pool.Release(session)
 			return nil, err
@@ -131,7 +150,10 @@ func (s *Signer) Algorithm() string {
 	}
 }
 
-func (s *Signer) signWith(session pkcs11.SessionHandle, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+// signWith signs a block already prepared by Sign: the raw digest for EC, the
+// DigestInfo for RSA. Every error it can return is a session fault, which is
+// what makes Sign's recover-and-retry safe.
+func (s *Signer) signWith(session pkcs11.SessionHandle, block []byte) ([]byte, error) {
 	privHandle, err := s.pool.FindPrivateKey(session, s.sel)
 	if err != nil {
 		return nil, err
@@ -141,18 +163,11 @@ func (s *Signer) signWith(session pkcs11.SessionHandle, digest []byte, opts cryp
 	case pkcs11.CKK_EC:
 		// The signer knows its curve, so the raw-versus-DER decision is exact.
 		if pub, ok := s.publicKey.(*ecdsa.PublicKey); ok {
-			return s.pool.SignECDSAForCurve(session, privHandle, digest, pub.Curve)
+			return s.pool.SignECDSAForCurve(session, privHandle, block, pub.Curve)
 		}
-		return s.pool.SignECDSA(session, privHandle, digest)
+		return s.pool.SignECDSA(session, privHandle, block)
 	case pkcs11.CKK_RSA:
-		// CKM_RSA_PKCS pads and nothing else, so the DigestInfo is built
-		// here. Without it the token signs a bare digest and the result,
-		// though well-formed, verifies nowhere.
-		wrapped, err := pkcs1v15DigestInfo(digest, opts)
-		if err != nil {
-			return nil, err
-		}
-		return s.pool.SignRSAPKCS(session, privHandle, wrapped)
+		return s.pool.SignRSAPKCS(session, privHandle, block)
 	default:
 		return nil, fmt.Errorf("pkcs11pool: unsupported key type for signing: %d", s.keyType)
 	}

@@ -342,3 +342,38 @@ func TestGetCertificateFor(t *testing.T) {
 		}
 	})
 }
+
+// TestFindCertificateEmptySelector covers the case a count-the-matches check
+// cannot: a token holding exactly one certificate. "There is only one" is not
+// an answer to "which certificate", and code that worked only because the
+// token held one would start failing when a second arrived.
+func TestFindCertificateEmptySelector(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	importTestCertificate(t, pool, "the-only-cert", []byte{0x01}, "the only one")
+
+	// It is genuinely there, by its label.
+	if _, err := pool.GetCertificate(context.Background(), KeyByLabel("the-only-cert")); err != nil {
+		t.Fatalf("the certificate should be found by label: %v", err)
+	}
+
+	for _, sel := range []struct {
+		name string
+		sel  KeySelector
+	}{
+		{"zero value", KeySelector{}},
+		{"empty label", KeyByLabel("")},
+		{"nil id", KeyByID(nil)},
+	} {
+		t.Run(sel.name, func(t *testing.T) {
+			if _, err := pool.GetCertificate(context.Background(), sel.sel); err == nil {
+				t.Error("an unset selector chose a certificate")
+			}
+		})
+	}
+}

@@ -337,6 +337,16 @@ func (p *Pool) FindPublicKey(session pkcs11.SessionHandle, sel KeySelector) (pkc
 // is a worse outcome than a clear failure. An empty selector matches every
 // certificate on the token and is refused for the same reason.
 func (p *Pool) FindCertificate(session pkcs11.SessionHandle, sel KeySelector) (pkcs11.ObjectHandle, error) {
+	// Refuse before searching, not after counting matches. A token holding
+	// exactly one certificate would otherwise let an unset selector - a
+	// zero KeySelector, KeyByLabel("") or KeyByID(nil) - pick that one, and
+	// the same code would start failing the day a second certificate is
+	// loaded. "Whatever is on the token" is never an answer to "which
+	// certificate".
+	if sel.Label == "" && sel.ID == nil {
+		return 0, errors.New("pkcs11pool: certificate selector is empty; give a label, an ID, or both")
+	}
+
 	template := []*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_CERTIFICATE),
 		pkcs11.NewAttribute(pkcs11.CKA_CERTIFICATE_TYPE, pkcs11.CKC_X_509),
@@ -353,11 +363,25 @@ func (p *Pool) FindCertificate(session pkcs11.SessionHandle, sel KeySelector) (p
 	}
 	defer p.ctx.FindObjectsFinal(session) //nolint:errcheck
 
-	// Two, not one: the second match is read only to detect ambiguity.
-	handles, _, err := p.ctx.FindObjects(session, 2)
-	if err != nil {
-		return 0, fmt.Errorf("pkcs11pool: find objects (certificate): %w", err)
+	// Collect up to two: the second is read only to detect ambiguity.
+	//
+	// C_FindObjects returns at most the number asked for, and returning
+	// fewer does not mean no more match - a module is free to hand matches
+	// over in batches. Asking once and finding a single handle would call an
+	// ambiguous selector unique, so keep asking until two are in hand or a
+	// call comes back empty.
+	var handles []pkcs11.ObjectHandle
+	for len(handles) < 2 {
+		batch, _, err := p.ctx.FindObjects(session, 2-len(handles))
+		if err != nil {
+			return 0, fmt.Errorf("pkcs11pool: find objects (certificate): %w", err)
+		}
+		if len(batch) == 0 {
+			break
+		}
+		handles = append(handles, batch...)
 	}
+
 	switch len(handles) {
 	case 0:
 		return 0, fmt.Errorf("pkcs11pool: certificate not found (label=%q, id=%x)", sel.Label, sel.ID)

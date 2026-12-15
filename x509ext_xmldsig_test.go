@@ -5,8 +5,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"math/big"
 	"testing"
 )
@@ -119,4 +121,74 @@ func TestCheckSignatureXMLDSIGRawECDSA(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestXMLDSIGSignatureForms covers the branches that decide whether a
+// signature value is even a candidate for raw-to-DER conversion. Each one
+// must leave the value untouched: converting a signature that is not raw
+// r||s for this certificate's curve would corrupt it.
+func TestXMLDSIGSignatureForms(t *testing.T) {
+	ecCert, _ := selfSignedCertAndKey(t, elliptic.P256())
+	rsaCert := selfSignedRSACert(t)
+
+	// 64 bytes: the raw form for P-256, and the length that triggers
+	// conversion when the certificate actually holds a P-256 key.
+	raw := make([]byte, 64)
+	for i := range raw {
+		raw[i] = byte(i + 1)
+	}
+
+	tests := []struct {
+		name  string
+		cert  *x509.Certificate
+		algo  x509.SignatureAlgorithm
+		sig   []byte
+		forms int
+	}{
+		{"RSA algorithm is left alone", rsaCert, x509.SHA256WithRSA, raw, 1},
+		{"ECDSA algorithm on an RSA certificate", rsaCert, x509.ECDSAWithSHA256, raw, 1},
+		{"a length that is not 2x the field size", ecCert, x509.ECDSAWithSHA256, raw[:32], 1},
+		{"raw r||s for this curve", ecCert, x509.ECDSAWithSHA256, raw, 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			forms := xmldsigSignatureForms(tc.cert, tc.algo, tc.sig)
+			if len(forms) != tc.forms {
+				t.Fatalf("got %d candidate forms, want %d", len(forms), tc.forms)
+			}
+			// The original value is always offered, and always unchanged.
+			last := forms[len(forms)-1]
+			if string(last) != string(tc.sig) {
+				t.Error("the signature as given was not offered unchanged")
+			}
+			if tc.forms == 2 {
+				// The converted form comes first and must parse as DER.
+				var parsed struct{ R, S *big.Int }
+				if _, err := asn1.Unmarshal(forms[0], &parsed); err != nil {
+					t.Errorf("the converted form is not DER: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func selfSignedRSACert(t *testing.T) *x509.Certificate {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "rsa xmldsig test"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
 }

@@ -130,14 +130,19 @@ func newWithCtx(ctx *pkcs11.Ctx, cfg Config, ownsCtx bool) (*Pool, error) {
 	for i := 1; i < poolSize; i++ {
 		sess, err := ctx.OpenSession(slotID, flags)
 		if err != nil {
+			// Log out first, while first is still a valid handle, and only
+			// for a context this Pool owns - C_Logout is token-wide.
+			if ownsCtx {
+				_ = ctx.Logout(first)
+			}
+			// Then close every session exactly once. first is in the
+			// channel, so the drain covers it; closing it again afterwards
+			// would hand a second C_CloseSession to a handle the module is
+			// free to have reissued to somebody else.
 			close(pool)
 			for s := range pool {
 				_ = ctx.CloseSession(s)
 			}
-			if ownsCtx {
-				_ = ctx.Logout(first)
-			}
-			_ = ctx.CloseSession(first)
 			return nil, fmt.Errorf("pkcs11pool: open pool session %d: %w", i, err)
 		}
 		pool <- sess

@@ -120,6 +120,27 @@ func TestGetCertificate(t *testing.T) {
 		}
 	})
 
+	t.Run("label and ID are ANDed, not alternatives", func(t *testing.T) {
+		importTestCertificate(t, pool, "pair-a", []byte{0x11}, "pair-a")
+		importTestCertificate(t, pool, "pair-b", []byte{0x12}, "pair-b")
+
+		// The matching pair resolves to exactly that certificate.
+		cert, err := pool.GetCertificate(context.Background(), KeyByLabelAndID("pair-a", []byte{0x11}))
+		if err != nil {
+			t.Fatalf("GetCertificate: %v", err)
+		}
+		if cert.Subject.CommonName != "pair-a" {
+			t.Errorf("CommonName = %q, want %q", cert.Subject.CommonName, "pair-a")
+		}
+
+		// One label, the other certificate's ID: nothing carries both, so
+		// this must find nothing. Were the conditions ORed it would return
+		// one of them, which is the bug this guards.
+		if _, err := pool.GetCertificate(context.Background(), KeyByLabelAndID("pair-a", []byte{0x12})); err == nil {
+			t.Error("a label and ID belonging to different certificates matched something")
+		}
+	})
+
 	t.Run("duplicate labels are refused", func(t *testing.T) {
 		importTestCertificate(t, pool, "dupe-cert", []byte{0x05}, "dupe-a")
 		importTestCertificate(t, pool, "dupe-cert", []byte{0x06}, "dupe-b")

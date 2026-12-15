@@ -9,6 +9,14 @@ import (
 	"fmt"
 )
 
+// The RFC 9964 ML-DSA algorithm names, which are also the alg member of an
+// AKP JWK and this package's canonical names for the three parameter sets.
+const (
+	MLDSA44Name = "ML-DSA-44"
+	MLDSA65Name = "ML-DSA-65"
+	MLDSA87Name = "ML-DSA-87"
+)
+
 // Algorithm describes a cryptographic algorithm across multiple protocol domains.
 type Algorithm struct {
 	Name    string      // Canonical name: "P-256", "RS256", etc.
@@ -147,36 +155,55 @@ func (r *AlgorithmRegistry) ForKey(pub crypto.PublicKey) (*Algorithm, error) {
 	}
 
 	// A key type from outside this module, such as go-cryptoutil/ed448's
-	// PublicKey. The root module does not import it - that is what keeps
-	// circl out of every consumer's build - so it is recognized by the
-	// same JWK() method PublicKeyToJWK already uses rather than by type.
-	//
-	// The crv member is what identifies it. Both Edwards curves report
-	// the JWS name "EdDSA", so the name cannot do this job.
-	if jwker, ok := pub.(interface {
-		JWK() (map[string]any, error)
-	}); ok {
-		jwk, err := jwker.JWK()
-		if err != nil {
-			return nil, fmt.Errorf("cryptoutil: %T could not describe itself as a JWK: %w", pub, err)
-		}
-		switch kty, _ := jwk["kty"].(string); kty {
-		case "OKP":
-			crv, _ := jwk["crv"].(string)
-			if alg, ok := okpAlgorithms[crv]; ok {
-				return alg, nil
-			}
-			return nil, fmt.Errorf("cryptoutil: unsupported OKP curve %q", crv)
-		case "AKP":
-			name, _ := jwk["alg"].(string)
-			if alg, ok := akpAlgorithms[name]; ok {
-				return alg, nil
-			}
-			return nil, fmt.Errorf("cryptoutil: unsupported AKP algorithm %q", name)
-		}
+	// PublicKey. See algorithmFromJWKMethod.
+	if alg, err, handled := algorithmFromJWKMethod(pub); handled {
+		return alg, err
 	}
 
 	return nil, fmt.Errorf("cryptoutil: unsupported key type %T", pub)
+}
+
+// algorithmFromJWKMethod resolves a key type from outside this module, such
+// as go-cryptoutil/ed448's PublicKey. The root module does not import it -
+// that is what keeps circl out of every consumer's build - so such a key is
+// recognized by the same JWK() method PublicKeyToJWK already uses rather
+// than by its type.
+//
+// handled says whether pub offered that method at all, so that a key which
+// did and still could not be identified reports why, instead of falling
+// through to "unsupported key type" and losing the reason.
+func algorithmFromJWKMethod(pub crypto.PublicKey) (alg *Algorithm, err error, handled bool) {
+	jwker, ok := pub.(interface {
+		JWK() (map[string]any, error)
+	})
+	if !ok {
+		return nil, nil, false
+	}
+
+	jwk, err := jwker.JWK()
+	if err != nil {
+		return nil, fmt.Errorf("cryptoutil: %T could not describe itself as a JWK: %w", pub, err), true
+	}
+
+	// The crv member is what identifies an OKP key. Both Edwards curves
+	// report the JWS name "EdDSA", so the name cannot do this job. An AKP
+	// key carries its parameter set in alg (RFC 9964).
+	switch kty, _ := jwk["kty"].(string); kty {
+	case "OKP":
+		crv, _ := jwk["crv"].(string)
+		if a, ok := okpAlgorithms[crv]; ok {
+			return a, nil, true
+		}
+		return nil, fmt.Errorf("cryptoutil: unsupported OKP curve %q", crv), true
+	case "AKP":
+		name, _ := jwk["alg"].(string)
+		if a, ok := akpAlgorithms[name]; ok {
+			return a, nil, true
+		}
+		return nil, fmt.Errorf("cryptoutil: unsupported AKP algorithm %q", name), true
+	default:
+		return nil, fmt.Errorf("cryptoutil: unsupported JWK key type %q", kty), true
+	}
 }
 
 // akpPublicKeyAlgorithm resolves an ML-DSA key to its algorithm. It is set
@@ -238,9 +265,9 @@ var (
 	// its own name and COSE number (RFC 9964), so there is nothing
 	// polymorphic to resolve. PureML-DSA hashes the message internally,
 	// so Hash stays 0 for the same reason it does for EdDSA.
-	algMLDSA44 = &Algorithm{Name: "ML-DSA-44", JWS: "ML-DSA-44", COSE: -48, Hash: 0, KeyType: "AKP", JWSFullySpecified: "ML-DSA-44", COSEFullySpecified: -48}
-	algMLDSA65 = &Algorithm{Name: "ML-DSA-65", JWS: "ML-DSA-65", COSE: -49, Hash: 0, KeyType: "AKP", JWSFullySpecified: "ML-DSA-65", COSEFullySpecified: -49}
-	algMLDSA87 = &Algorithm{Name: "ML-DSA-87", JWS: "ML-DSA-87", COSE: -50, Hash: 0, KeyType: "AKP", JWSFullySpecified: "ML-DSA-87", COSEFullySpecified: -50}
+	algMLDSA44 = &Algorithm{Name: MLDSA44Name, JWS: MLDSA44Name, COSE: -48, Hash: 0, KeyType: "AKP", JWSFullySpecified: MLDSA44Name, COSEFullySpecified: -48}
+	algMLDSA65 = &Algorithm{Name: MLDSA65Name, JWS: MLDSA65Name, COSE: -49, Hash: 0, KeyType: "AKP", JWSFullySpecified: MLDSA65Name, COSEFullySpecified: -49}
+	algMLDSA87 = &Algorithm{Name: MLDSA87Name, JWS: MLDSA87Name, COSE: -50, Hash: 0, KeyType: "AKP", JWSFullySpecified: MLDSA87Name, COSEFullySpecified: -50}
 )
 
 // okpAlgorithms maps a JWK crv member to its algorithm. The Edwards curves
@@ -252,9 +279,9 @@ var okpAlgorithms = map[string]*Algorithm{
 
 // akpAlgorithms maps an RFC 9964 AKP alg member to its algorithm.
 var akpAlgorithms = map[string]*Algorithm{
-	"ML-DSA-44": algMLDSA44,
-	"ML-DSA-65": algMLDSA65,
-	"ML-DSA-87": algMLDSA87,
+	MLDSA44Name: algMLDSA44,
+	MLDSA65Name: algMLDSA65,
+	MLDSA87Name: algMLDSA87,
 }
 
 var standardAlgorithms = []*Algorithm{algES256, algES384, algES512, algRS256, algRS384, algRS512, algEdDSA, algEd448, algMLDSA44, algMLDSA65, algMLDSA87}

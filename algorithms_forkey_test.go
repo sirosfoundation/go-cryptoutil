@@ -162,7 +162,7 @@ func TestConcurrentRegistryConstructionIsRaceFree(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 50 {
-				if got := NewAlgorithmRegistry().All[0].COSEFullySpecified; got == 0 {
+				if NewAlgorithmRegistry().All[0].COSEFullySpecified == 0 {
 					t.Error("a fully-specified COSE number came back unset")
 					return
 				}
@@ -181,7 +181,11 @@ func TestForKeyRefusesUnknownOKPAndAKP(t *testing.T) {
 		"unknown OKP curve": {"kty": "OKP", "crv": "X25519"},
 		"missing OKP curve": {"kty": "OKP"},
 		"unknown AKP alg":   {"kty": "AKP", "alg": "ML-DSA-99"},
-		"missing AKP alg":   {"kty": "AKP"},
+		// A JWK kty this package has no algorithm for at all, which is
+		// a different refusal from a known kty with an unknown member.
+		"unknown kty":     {"kty": "oct", "k": "AQAB"},
+		"missing kty":     {"crv": "Ed448"},
+		"missing AKP alg": {"kty": "AKP"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if alg, err := reg.ForKey(jwkKey{jwk: jwk}); err == nil {

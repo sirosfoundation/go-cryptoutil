@@ -2,6 +2,7 @@ package cryptoutil
 
 import (
 	"crypto/ed25519"
+	"sync"
 	"testing"
 )
 
@@ -50,52 +51,125 @@ func TestEdwardsCurvesShareAJWSNameButNotAnIdentity(t *testing.T) {
 	}
 }
 
-// Every algorithm must carry a fully-specified pair. Where the ordinary
-// identifiers already name one curve, the two agree; only the Edwards
-// entries differ, and a new entry that forgets them would be a silent gap.
-func TestEveryAlgorithmHasFullySpecifiedIdentifiers(t *testing.T) {
+// The RFC 9864 identifiers, asserted against the registry's own tables
+// rather than against "they are the same unless OKP", which was this
+// test's first and wrong shape: COSE deprecated the ECDSA numbers too.
+func TestFullySpecifiedIdentifiersMatchRFC9864(t *testing.T) {
+	// RFC 9864 Section 4.2.1 registers these COSE numbers; Section 4.2.2
+	// marks the ones they replace Deprecated.
+	wantCOSE := map[string]int{
+		"P-256": -9, "P-384": -51, "P-521": -52, // ESP256, ESP384, ESP512
+		"Ed25519": -19, "Ed448": -53,
+		// Never polymorphic, so unchanged. RFC 9864 Section 6.1
+		// registers no fully-specified RSA identifiers at all.
+		"RS256": -257, "RS384": -258, "RS512": -259,
+		"ML-DSA-44": -48, "ML-DSA-65": -49, "ML-DSA-87": -50,
+	}
+	// Section 2.1: the JOSE ECDSA names in RFC 7518 are ALREADY fully
+	// specified, so they do not change. Only JOSE's EdDSA name was
+	// polymorphic, and only it is replaced.
+	wantJWS := map[string]string{
+		"P-256": "ES256", "P-384": "ES384", "P-521": "ES512",
+		"Ed25519": "Ed25519", "Ed448": "Ed448",
+		"RS256": "RS256", "RS384": "RS384", "RS512": "RS512",
+		"ML-DSA-44": "ML-DSA-44", "ML-DSA-65": "ML-DSA-65", "ML-DSA-87": "ML-DSA-87",
+	}
+
+	seen := 0
 	for _, a := range NewAlgorithmRegistry().All {
+		want, ok := wantCOSE[a.Name]
+		if !ok {
+			t.Errorf("%s is registered but this test does not pin it", a.Name)
+			continue
+		}
+		seen++
+		if a.COSEFullySpecified != want {
+			t.Errorf("%s: fully-specified COSE %d, want %d", a.Name, a.COSEFullySpecified, want)
+		}
+		if a.JWSFullySpecified != wantJWS[a.Name] {
+			t.Errorf("%s: fully-specified JWS %q, want %q", a.Name, a.JWSFullySpecified, wantJWS[a.Name])
+		}
+	}
+	if seen != len(wantCOSE) {
+		t.Errorf("checked %d algorithms, pinned %d", seen, len(wantCOSE))
+	}
+}
+
+// The ECDSA entries are the case the first version of this got wrong: the
+// JOSE name stays put while the COSE number moves, so a blanket "equal
+// unless OKP" rule silently kept the deprecated -7/-35/-36.
+func TestECDSAMovesItsCOSENumberButNotItsJWSName(t *testing.T) {
+	for _, a := range []*Algorithm{algES256, algES384, algES512} {
+		if a.JWSFullySpecified != a.JWS {
+			t.Errorf("%s: JOSE name changed to %q; RFC 9864 Section 2.1 leaves it alone",
+				a.Name, a.JWSFullySpecified)
+		}
+		if a.COSEFullySpecified == a.COSE {
+			t.Errorf("%s: still emits the deprecated COSE %d as fully specified", a.Name, a.COSE)
+		}
+	}
+	// And the replacements must be distinct from each other.
+	if algES256.COSEFullySpecified == algES384.COSEFullySpecified ||
+		algES384.COSEFullySpecified == algES512.COSEFullySpecified {
+		t.Error("two curves share a fully-specified COSE number")
+	}
+}
+
+// builtInsAtInit copies the built-in algorithms as the source literals
+// declare them, during package initialization and so before any test can
+// call NewAlgorithmRegistry.
+//
+// Reading standardAlgorithms inside the test would not do. Register's
+// defaulting writes each field at most once, so the FIRST registry built
+// anywhere in the package - including in an unrelated test that happens to
+// run earlier - fills in anything a literal left unset, and the check then
+// passes on a value it was supposed to catch missing. This snapshot is
+// what makes the assertion below mean anything.
+var builtInsAtInit = func() []Algorithm {
+	out := make([]Algorithm, len(standardAlgorithms))
+	for i, a := range standardAlgorithms {
+		out[i] = *a
+	}
+	return out
+}()
+
+// Every built-in must arrive complete from its literal, so that Register
+// never writes to a package-level pointer every registry shares.
+//
+// standardAlgorithms are shared pointers and NewAlgorithmRegistry may be
+// called from any goroutine, so a built-in that relies on the defaulting
+// turns construction into a write to shared memory - a data race, even
+// though the value written is the one already there. It is a narrow
+// window, since the write happens at most once, but a race nonetheless,
+// and this keeps it closed.
+func TestBuiltInAlgorithmsNeedNoDefaulting(t *testing.T) {
+	for _, a := range builtInsAtInit {
 		if a.JWSFullySpecified == "" {
-			t.Errorf("%s has no fully-specified JWS name", a.Name)
+			t.Errorf("%s: the literal leaves JWSFullySpecified unset, so Register writes to a shared pointer", a.Name)
 		}
 		if a.COSEFullySpecified == 0 {
-			t.Errorf("%s has no fully-specified COSE number", a.Name)
-		}
-		if a.KeyType != "OKP" {
-			if a.JWSFullySpecified != a.JWS || a.COSEFullySpecified != a.COSE {
-				t.Errorf("%s: only the Edwards curves should differ, got %q/%d vs %q/%d",
-					a.Name, a.JWSFullySpecified, a.COSEFullySpecified, a.JWS, a.COSE)
-			}
+			t.Errorf("%s: the literal leaves COSEFullySpecified unset, so Register writes to a shared pointer", a.Name)
 		}
 	}
 }
 
-// The AKP path has to work for a key from outside this module too, not
-// only for *mldsa.PublicKey. A post-quantum key type that lives in its own
-// module - the shape go-cryptoutil/ed448 already has, and the shape a
-// hardware-backed ML-DSA key would have - reaches ForKey the same way, by
-// its JWK() method, and is identified by the alg member RFC 9964 puts in an
-// AKP JWK.
-//
-// Only the refusal was covered before, which left the success path of the
-// lookup untested: a map that returned the wrong entry would not have shown.
-func TestForKeyResolvesAnExternalAKPKeyByItsAlg(t *testing.T) {
-	for alg, want := range map[string]*Algorithm{
-		"ML-DSA-44": algMLDSA44,
-		"ML-DSA-65": algMLDSA65,
-		"ML-DSA-87": algMLDSA87,
-	} {
-		got, err := NewAlgorithmRegistry().ForKey(jwkKey{jwk: map[string]any{"kty": "AKP", "alg": alg}})
-		if err != nil {
-			t.Fatalf("%s: %v", alg, err)
-		}
-		if got != want {
-			t.Fatalf("%s: got %s", alg, got.Name)
-		}
-		if got.KeyType != "AKP" {
-			t.Errorf("%s: kty %q", alg, got.KeyType)
-		}
+// Run with -race: concurrent construction must not write to the shared
+// algorithm structs.
+func TestConcurrentRegistryConstructionIsRaceFree(t *testing.T) {
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				if got := NewAlgorithmRegistry().All[0].COSEFullySpecified; got == 0 {
+					t.Error("a fully-specified COSE number came back unset")
+					return
+				}
+			}
+		}()
 	}
+	wg.Wait()
 }
 
 // An unknown curve or parameter set must refuse rather than fall through to

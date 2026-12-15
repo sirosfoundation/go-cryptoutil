@@ -21,18 +21,38 @@ type Algorithm struct {
 	// JWSFullySpecified and COSEFullySpecified are the RFC 9864
 	// identifiers, which name the curve as well as the family.
 	//
-	// They differ from JWS and COSE only for the Edwards curves, where
-	// RFC 8037 and RFC 9053 give both Ed25519 and Ed448 the single name
-	// "EdDSA" (COSE -8) and leave the curve to travel separately in the
-	// key's crv member. An identifier that does not say which curve was
-	// used cannot be acted on alone: a deployment keyed on "EdDSA"
-	// cannot tell the two apart, so it cannot deprecate one without
-	// refusing the other, and code that picks a verifier from the name
-	// has the algorithm-confusion shape this package exists to avoid.
+	// The two registries needed different amounts of fixing, so these
+	// fields do not simply mirror each other:
 	//
-	// JWS and COSE stay the interoperable defaults, because RFC 8037 is
-	// what a JOSE peer expects on the wire today. Prefer these when
-	// both ends understand RFC 9864.
+	// COSE had the problem in two places. RFC 9053's ES256 (-7), ES384
+	// (-35) and ES512 (-36) name a hash without a curve, and its EdDSA
+	// (-8) names a family without one. RFC 9864 Section 4.2.2 marks all
+	// four Deprecated and registers fully-specified replacements:
+	// ESP256 (-9), ESP384 (-51), ESP512 (-52), Ed25519 (-19) and Ed448
+	// (-53).
+	//
+	// JOSE needed less. RFC 9864 Section 2.1 states that the ECDSA
+	// registrations in RFC 7518 are ALREADY fully specified - ES256 is
+	// P-256 with SHA-256 by definition - so no new JOSE names exist for
+	// them and they are not deprecated. Only the JOSE "EdDSA" name was
+	// polymorphic, and only it is deprecated, in favor of the Ed25519
+	// and Ed448 names.
+	//
+	// So for ECDSA the JWS name is unchanged and only the COSE number
+	// moves; for the Edwards curves both move; for RSA and ML-DSA
+	// neither does, because neither was ever polymorphic. RFC 9864
+	// registers no fully-specified RSA identifiers at all (Section 6.1).
+	//
+	// Why it matters: a polymorphic identifier cannot be acted on alone.
+	// A deployment keyed on COSE -8 cannot tell an Ed448 signature from
+	// an Ed25519 one, so it cannot deprecate one without refusing the
+	// other, and code that picks a verifier from such a name has the
+	// algorithm-confusion shape this package exists to avoid.
+	//
+	// JWS and COSE keep the older values, because that is what a peer
+	// expects on the wire today and RFC 9864 sets no MUST for emitting
+	// the new ones - its Section 4.4 says only that new deployments
+	// SHOULD prefer them. Use these when both ends understand RFC 9864.
 	JWSFullySpecified  string
 	COSEFullySpecified int
 }
@@ -62,11 +82,16 @@ func NewAlgorithmRegistry() *AlgorithmRegistry {
 // Register adds an algorithm to the registry. If the algorithm has KeyType "EC",
 // it is also indexed by its Name in CurveAlgorithms.
 func (r *AlgorithmRegistry) Register(a *Algorithm) {
-	// For every algorithm but the Edwards curves the ordinary identifier
-	// already names exactly one curve, so it IS the fully-specified one.
-	// Defaulting here rather than repeating it on each entry means a new
-	// algorithm cannot arrive with a silent gap in these fields - which
-	// is a mistake this very package made while they were being added.
+	// Fill in the fully-specified identifiers for a caller's own
+	// algorithm that leaves them unset, so a custom entry cannot arrive
+	// with a silent gap in these fields.
+	//
+	// EVERY BUILT-IN SETS BOTH EXPLICITLY, so nothing here writes to
+	// them. That is deliberate: standardAlgorithms are package-level
+	// pointers shared by every registry, and NewAlgorithmRegistry can
+	// be called from any goroutine, so defaulting them here would be a
+	// write to shared memory on each call - a data race, even though
+	// each write stores the value already there.
 	if a.JWSFullySpecified == "" {
 		a.JWSFullySpecified = a.JWS
 	}
@@ -200,12 +225,12 @@ func (r *AlgorithmRegistry) CurveName(pub *ecdsa.PublicKey) (string, error) {
 
 // Standard algorithms.
 var (
-	algES256 = &Algorithm{Name: "P-256", JWS: "ES256", XMLDSIG: "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256", COSE: -7, Hash: crypto.SHA256, KeyType: "EC"}
-	algES384 = &Algorithm{Name: "P-384", JWS: "ES384", XMLDSIG: "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384", COSE: -35, Hash: crypto.SHA384, KeyType: "EC"}
-	algES512 = &Algorithm{Name: "P-521", JWS: "ES512", XMLDSIG: "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512", COSE: -36, Hash: crypto.SHA512, KeyType: "EC"}
-	algRS256 = &Algorithm{Name: "RS256", JWS: "RS256", XMLDSIG: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256", COSE: -257, Hash: crypto.SHA256, KeyType: "RSA"}
-	algRS384 = &Algorithm{Name: "RS384", JWS: "RS384", XMLDSIG: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384", COSE: -258, Hash: crypto.SHA384, KeyType: "RSA"}
-	algRS512 = &Algorithm{Name: "RS512", JWS: "RS512", XMLDSIG: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512", COSE: -259, Hash: crypto.SHA512, KeyType: "RSA"}
+	algES256 = &Algorithm{Name: "P-256", JWS: "ES256", XMLDSIG: "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256", COSE: -7, Hash: crypto.SHA256, KeyType: "EC", JWSFullySpecified: "ES256", COSEFullySpecified: -9}
+	algES384 = &Algorithm{Name: "P-384", JWS: "ES384", XMLDSIG: "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384", COSE: -35, Hash: crypto.SHA384, KeyType: "EC", JWSFullySpecified: "ES384", COSEFullySpecified: -51}
+	algES512 = &Algorithm{Name: "P-521", JWS: "ES512", XMLDSIG: "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512", COSE: -36, Hash: crypto.SHA512, KeyType: "EC", JWSFullySpecified: "ES512", COSEFullySpecified: -52}
+	algRS256 = &Algorithm{Name: "RS256", JWS: "RS256", XMLDSIG: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256", COSE: -257, Hash: crypto.SHA256, KeyType: "RSA", JWSFullySpecified: "RS256", COSEFullySpecified: -257}
+	algRS384 = &Algorithm{Name: "RS384", JWS: "RS384", XMLDSIG: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384", COSE: -258, Hash: crypto.SHA384, KeyType: "RSA", JWSFullySpecified: "RS384", COSEFullySpecified: -258}
+	algRS512 = &Algorithm{Name: "RS512", JWS: "RS512", XMLDSIG: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512", COSE: -259, Hash: crypto.SHA512, KeyType: "RSA", JWSFullySpecified: "RS512", COSEFullySpecified: -259}
 	algEdDSA = &Algorithm{Name: "Ed25519", JWS: "EdDSA", XMLDSIG: "", COSE: -8, Hash: 0, KeyType: "OKP", JWSFullySpecified: "Ed25519", COSEFullySpecified: -19}
 	algEd448 = &Algorithm{Name: "Ed448", JWS: "EdDSA", XMLDSIG: "", COSE: -8, Hash: 0, KeyType: "OKP", JWSFullySpecified: "Ed448", COSEFullySpecified: -53}
 

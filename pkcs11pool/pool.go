@@ -252,8 +252,11 @@ func (p *Pool) Close() error {
 		_ = p.ctx.Finalize()
 	}
 	// Note: p.ctx is kept non-nil so that late Release calls can still
-	// close checked-out sessions. The Ctx is finalized but CloseSession
-	// on a finalized context is a safe no-op.
+	// close checked-out sessions. What that does depends on ownership: a
+	// pool that finalized its own context gets a safe no-op, while a
+	// borrowed context is still live, so the session is genuinely closed.
+	// Either way a handle returned after Close is disposed of and not
+	// leaked back into a pool that is gone.
 	return nil
 }
 

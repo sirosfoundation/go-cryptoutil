@@ -4,7 +4,6 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/sha512"
 	"slices"
 	"testing"
 
@@ -78,24 +77,21 @@ func TestRSASignerVerifiesWithAStandardVerifier(t *testing.T) {
 
 	msg := []byte("the payload a relying party will verify")
 
-	for name, tc := range map[string]struct {
-		hash   crypto.Hash
-		digest []byte
-	}{
-		"SHA-256": {crypto.SHA256, sha256.New().Sum(nil)},
-		"SHA-384": {crypto.SHA384, sha512.New384().Sum(nil)},
-		"SHA-512": {crypto.SHA512, sha512.New().Sum(nil)},
+	for name, hash := range map[string]crypto.Hash{
+		"SHA-256": crypto.SHA256,
+		"SHA-384": crypto.SHA384,
+		"SHA-512": crypto.SHA512,
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := tc.hash.New()
+			h := hash.New()
 			h.Write(msg)
 			digest := h.Sum(nil)
 
-			sig, err := signer.Sign(nil, digest, tc.hash)
+			sig, err := signer.Sign(nil, digest, hash)
 			if err != nil {
 				t.Fatalf("Sign: %v", err)
 			}
-			if err := rsa.VerifyPKCS1v15(pub, tc.hash, digest, sig); err != nil {
+			if err := rsa.VerifyPKCS1v15(pub, hash, digest, sig); err != nil {
 				t.Errorf("a standard verifier rejects the signature: %v", err)
 			}
 
@@ -105,7 +101,7 @@ func TestRSASignerVerifiesWithAStandardVerifier(t *testing.T) {
 			if err != nil {
 				t.Fatalf("raw sign: %v", err)
 			}
-			if err := rsa.VerifyPKCS1v15(pub, tc.hash, digest, bare); err == nil {
+			if err := rsa.VerifyPKCS1v15(pub, hash, digest, bare); err == nil {
 				t.Error("a bare-digest signature verified, so this test proves nothing")
 			}
 		})

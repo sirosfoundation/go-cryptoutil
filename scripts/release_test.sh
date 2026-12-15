@@ -18,6 +18,15 @@ git init -q --bare -b main "$tmp/origin.git"
 git clone -q "$tmp/origin.git" "$tmp/w" 2>/dev/null
 cd "$tmp/w" || exit 1
 git config user.email t@example.org; git config user.name t
+# A signing key of the suite's own: release.sh signs its tags now, and this
+# has to exercise that path without reaching for the maintainer's card.
+# GNUPGHOME lives inside $tmp, so no real keyring is touched and the trap
+# removes it with everything else.
+export GNUPGHOME="$tmp/gnupg"; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
+gpg --batch --pinentry-mode loopback --passphrase "" \
+    --quick-generate-key "go-cryptoutil release test <t@example.org>" default default never \
+    >/dev/null 2>&1 || { echo "FAIL - could not create the test signing key"; exit 1; }
+git config user.signingkey "$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/{print $5; exit}')"
 mkdir -p scripts brainpool ecparams
 cp "$src"/scripts/release.sh "$src"/scripts/check-nested-modules.sh "$src"/scripts/check-release-tags.sh "$src"/scripts/run-module-checks.sh "$src"/scripts/lib-modules.sh scripts/
 R=github.com/sirosfoundation/go-cryptoutil
@@ -87,6 +96,8 @@ got=$(git ls-remote --tags origin | grep -v '\^{}$' | sed -E 's|.*refs/tags/||' 
 [ "$got" = "$(echo $want | tr ' ' '\n' | sort | tr '\n' ' ')" ] && ok "tags pushed to fake remote" || bad "remote tags: $got"
 c=$(git rev-parse 'v0.7.0^{commit}'); [ "$(git rev-parse 'ecparams/v0.7.0^{commit}')" = "$c" ] && ok "same commit" || bad "commit mismatch"
 [ "$(git cat-file -t v0.7.0)" = tag ] && ok "annotated" || bad "not annotated"
+git cat-file tag v0.7.0 | grep -q "BEGIN PGP SIGNATURE" \
+    && ok "tag is signed" || bad "v0.7.0 carries no signature"
 expect "re-release rejected" 1 $rel v0.7.0
 # A failing dispatch is not fatal (tags are already published) and prints the fallback.
 git commit -q --allow-empty -m next-release; git push -q origin HEAD:main

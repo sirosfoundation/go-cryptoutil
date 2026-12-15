@@ -26,6 +26,12 @@ type Pool struct {
 	slotID uint
 	pool   chan pkcs11.SessionHandle
 
+	// ownsCtx records whether this Pool called C_Initialize. Only an owner
+	// may finalize the module or log the token out, because both are
+	// library- and token-wide rather than per-handle: doing either on a
+	// context somebody else opened takes it away from them.
+	ownsCtx bool
+
 	mu     sync.Mutex
 	closed bool
 }
@@ -42,11 +48,39 @@ func New(cfg Config) (*Pool, error) {
 		return nil, fmt.Errorf("pkcs11pool: initialize: %w", err)
 	}
 
+	p, err := newWithCtx(ctx, cfg, true)
+	if err != nil {
+		_ = ctx.Finalize()
+		return nil, err
+	}
+	return p, nil
+}
+
+// NewWithCtx creates a Pool over a PKCS#11 context the caller owns and has
+// already initialized. ModulePath is not used; every other Config field is.
+//
+// C_Initialize and C_Finalize are library-wide, so a process that opens one
+// module from two places cannot have both of them call Initialize: the second
+// gets CKR_CRYPTOKI_ALREADY_INITIALIZED. Use this constructor wherever the
+// module is shared - typically behind a refcounted registry - and keep the
+// context alive for as long as the Pool.
+//
+// Close then shuts the pool's own sessions and leaves the module and the
+// token's login session alone.
+func NewWithCtx(ctx *pkcs11.Ctx, cfg Config) (*Pool, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("pkcs11pool: nil PKCS#11 context")
+	}
+	return newWithCtx(ctx, cfg, false)
+}
+
+// newWithCtx discovers the slot, logs in and fills the session pool. It never
+// finalizes ctx: New, which created it, cleans up on failure.
+func newWithCtx(ctx *pkcs11.Ctx, cfg Config, ownsCtx bool) (*Pool, error) {
 	slotID := cfg.SlotID
 	if cfg.TokenLabel != "" {
 		slots, err := ctx.GetSlotList(true)
 		if err != nil {
-			_ = ctx.Finalize()
 			return nil, fmt.Errorf("pkcs11pool: get slot list: %w", err)
 		}
 		found := false
@@ -62,7 +96,6 @@ func New(cfg Config) (*Pool, error) {
 			}
 		}
 		if !found {
-			_ = ctx.Finalize()
 			return nil, fmt.Errorf("pkcs11pool: token with label %q not found", cfg.TokenLabel)
 		}
 	}
@@ -80,14 +113,12 @@ func New(cfg Config) (*Pool, error) {
 	// Open first session and login (login is per-token, shared across sessions).
 	first, err := ctx.OpenSession(slotID, flags)
 	if err != nil {
-		_ = ctx.Finalize()
 		return nil, fmt.Errorf("pkcs11pool: open session: %w", err)
 	}
 
 	if err := ctx.Login(first, pkcs11.CKU_USER, cfg.PIN); err != nil {
 		if !isAlreadyLoggedIn(err) {
 			_ = ctx.CloseSession(first)
-			_ = ctx.Finalize()
 			return nil, fmt.Errorf("pkcs11pool: login: %w", err)
 		}
 	}
@@ -99,22 +130,30 @@ func New(cfg Config) (*Pool, error) {
 	for i := 1; i < poolSize; i++ {
 		sess, err := ctx.OpenSession(slotID, flags)
 		if err != nil {
+			// Log out first, while first is still a valid handle, and only
+			// for a context this Pool owns - C_Logout is token-wide.
+			if ownsCtx {
+				_ = ctx.Logout(first)
+			}
+			// Then close every session exactly once. first is in the
+			// channel, so the drain covers it; closing it again afterwards
+			// would hand a second C_CloseSession to a handle the module is
+			// free to have reissued to somebody else.
 			close(pool)
 			for s := range pool {
 				_ = ctx.CloseSession(s)
 			}
-			_ = ctx.Logout(first)
-			_ = ctx.Finalize()
 			return nil, fmt.Errorf("pkcs11pool: open pool session %d: %w", i, err)
 		}
 		pool <- sess
 	}
 
 	return &Pool{
-		cfg:    cfg,
-		ctx:    ctx,
-		slotID: slotID,
-		pool:   pool,
+		cfg:     cfg,
+		ctx:     ctx,
+		slotID:  slotID,
+		pool:    pool,
+		ownsCtx: ownsCtx,
 	}, nil
 }
 
@@ -200,15 +239,24 @@ func (p *Pool) Close() error {
 		}
 		_ = p.ctx.CloseSession(s)
 	}
-	// Logout using a valid session before closing it.
+	// Logout using a valid session before closing it - but only for a
+	// context this Pool owns. C_Logout is token-wide, so logging out of a
+	// shared module would end every other session's login too.
 	if hasFirst {
-		_ = p.ctx.Logout(firstSess)
+		if p.ownsCtx {
+			_ = p.ctx.Logout(firstSess)
+		}
 		_ = p.ctx.CloseSession(firstSess)
 	}
-	_ = p.ctx.Finalize()
+	if p.ownsCtx {
+		_ = p.ctx.Finalize()
+	}
 	// Note: p.ctx is kept non-nil so that late Release calls can still
-	// close checked-out sessions. The Ctx is finalized but CloseSession
-	// on a finalized context is a safe no-op.
+	// close checked-out sessions. What that does depends on ownership: a
+	// pool that finalized its own context gets a safe no-op, while a
+	// borrowed context is still live, so the session is genuinely closed.
+	// Either way a handle returned after Close is disposed of and not
+	// leaked back into a pool that is gone.
 	return nil
 }
 

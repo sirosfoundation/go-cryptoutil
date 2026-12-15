@@ -12,6 +12,10 @@ jobs:
     - uses: actions/setup-go@v7
       with:
          go-version-file: go.mod
+    # pkcs11pool's tests skip themselves when softhsm2-util is absent, so
+    # without this the module's whole suite passed by running nothing.
+    - name: install SoftHSM2
+      run: sudo apt-get update && sudo apt-get install -y softhsm2
     - name: run tests
       run: make test
     - name: run brainpool tests

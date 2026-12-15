@@ -17,31 +17,37 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Set up Go
-        uses: actions/setup-go@v7
+      # The action installs and runs govulncheck itself. It replaces a
+      # "go install golang.org/x/vuln/cmd/govulncheck@..." that built the tool
+      # with the baseline Go from the root go.mod - and a tool built with
+      # go1.26 cannot type-check the 1.27 standard library brainpool pulls in:
+      # "package requires newer Go version go1.27 (application built with
+      # go1.26)". GOTOOLCHAIN does not reach that; it fetches a toolchain for
+      # the go command, not for an already-built binary.
+      - name: govulncheck (root)
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with:
-          go-version-file: go.mod
-      # setup-go exports GOTOOLCHAIN=local through $GITHUB_ENV, so it has to
-      # be put back AFTER that step. brainpool asks for a newer Go than the
-      # root module declares; auto lets Go fetch the toolchain a module
-      # requires while every other module stays on the baseline above.
-      - name: let a module fetch the Go toolchain it requires
-        run: echo "GOTOOLCHAIN=auto" >> "$GITHUB_ENV"
-      # v1.1.4 cannot type-check the Go 1.27 standard library that brainpool
-      # pulls in ("unknown field rfd in struct literal of type splicePipe",
-      # "method must have no type parameters"). Like golangci-lint, the tool
-      # carries its own go/types and has to be new enough for the toolchain
-      # the module asks for.
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
-      - name: Run govulncheck
-        run: govulncheck ./...
-      - name: Run govulncheck (brainpool)
-        working-directory: brainpool
-        run: govulncheck ./...
-      - name: Run govulncheck (ed448)
-        working-directory: ed448
-        run: govulncheck ./...
+          # govulncheck carries its own go/types, so it has to be BUILT with a
+          # Go new enough for the module it reads. brainpool targets 1.27.
+          go-version-input: "1.27.x"
+          work-dir: "."
+          repo-checkout: false
+      - name: govulncheck (brainpool)
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          # govulncheck carries its own go/types, so it has to be BUILT with a
+          # Go new enough for the module it reads. brainpool targets 1.27.
+          go-version-input: "1.27.x"
+          work-dir: brainpool
+          repo-checkout: false
+      - name: govulncheck (ed448)
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          # govulncheck carries its own go/types, so it has to be BUILT with a
+          # Go new enough for the module it reads. brainpool targets 1.27.
+          go-version-input: "1.27.x"
+          work-dir: ed448
+          repo-checkout: false
 
   dependency-review:
     name: Dependency Review

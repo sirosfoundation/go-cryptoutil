@@ -11,9 +11,9 @@ import (
 
 // mldsaParameters maps the RFC 9964 alg names to the FIPS 204 parameter sets.
 var mldsaParameters = map[string]mldsa.Parameters{
-	"ML-DSA-44": mldsa.MLDSA44(),
-	"ML-DSA-65": mldsa.MLDSA65(),
-	"ML-DSA-87": mldsa.MLDSA87(),
+	MLDSA44Name: mldsa.MLDSA44(),
+	MLDSA65Name: mldsa.MLDSA65(),
+	MLDSA87Name: mldsa.MLDSA87(),
 }
 
 func init() {

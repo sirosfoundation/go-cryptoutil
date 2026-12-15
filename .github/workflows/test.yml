@@ -5,13 +5,6 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    env:
-      # brainpool asks for a newer Go than the root module declares, so the
-      # baseline toolchain setup-go installs from go.mod cannot build it -
-      # setup-go pins GOTOOLCHAIN=local itself. auto lets Go fetch the
-      # toolchain a module asks for; every other module still runs on the
-      # declared baseline.
-      GOTOOLCHAIN: auto
     permissions:
       contents: write
     steps:
@@ -19,6 +12,13 @@ jobs:
     - uses: actions/setup-go@v7
       with:
          go-version-file: go.mod
+    # setup-go exports GOTOOLCHAIN=local through $GITHUB_ENV, which beats a
+    # job-level env:, so it has to be put back AFTER that step. brainpool asks
+    # for a newer Go than the root module declares; auto lets Go fetch the
+    # toolchain a module requires while every other module stays on the
+    # baseline installed above.
+    - name: let a module fetch the Go toolchain it requires
+      run: echo "GOTOOLCHAIN=auto" >> "$GITHUB_ENV"
     # pkcs11pool's tests skip themselves when softhsm2-util is absent, so
     # without this the module's whole suite passed by running nothing.
     - name: install SoftHSM2
@@ -79,13 +79,6 @@ jobs:
   lint:
     needs: modules
     runs-on: ubuntu-latest
-    env:
-      # brainpool asks for a newer Go than the root module declares, so the
-      # baseline toolchain setup-go installs from go.mod cannot build it -
-      # setup-go pins GOTOOLCHAIN=local itself. auto lets Go fetch the
-      # toolchain a module asks for; every other module still runs on the
-      # declared baseline.
-      GOTOOLCHAIN: auto
     strategy:
       fail-fast: false
       matrix:
@@ -95,6 +88,13 @@ jobs:
     - uses: actions/setup-go@v7
       with:
          go-version-file: go.mod
+    # setup-go exports GOTOOLCHAIN=local through $GITHUB_ENV, which beats a
+    # job-level env:, so it has to be put back AFTER that step. brainpool asks
+    # for a newer Go than the root module declares; auto lets Go fetch the
+    # toolchain a module requires while every other module stays on the
+    # baseline installed above.
+    - name: let a module fetch the Go toolchain it requires
+      run: echo "GOTOOLCHAIN=auto" >> "$GITHUB_ENV"
     - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
       with:
         version: v2.10.0

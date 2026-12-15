@@ -111,7 +111,7 @@ for t in "${tags[@]}"; do
     # Check the object, not the exit status. This used to be "git tag -a",
     # which ignores tag.gpgsign: the command succeeded, the config said to
     # sign, and v0.7.0 through v0.9.1 all went out unsigned regardless.
-    if ! git cat-file tag "$t" | grep -q "BEGIN PGP SIGNATURE"; then
+    if ! git cat-file tag "$t" | grep -Eq -- '^-----BEGIN (PGP SIGNATURE|SSH SIGNATURE|SIGNED MESSAGE)-----$'; then
         git tag -d "${created[@]}" >/dev/null
         die "tag $t carries no signature; rolled back"
     fi

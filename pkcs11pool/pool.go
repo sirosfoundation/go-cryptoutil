@@ -425,6 +425,13 @@ func (p *Pool) GetCertificate(ctx context.Context, sel KeySelector) (*x509.Certi
 // selector, because PKCS#11 binds a certificate to its key pair through that
 // attribute, and a caller's selector may well carry the certificate's label
 // rather than the key's.
+//
+// This requires a CKO_PUBLIC_KEY object on the token. Plenty of tokens keep
+// only the private key - a YubiHSM among them - and there this refuses a
+// certificate that is perfectly good. A caller that already holds the signer
+// should use GetCertificateFor with signer.Public() instead: it checks the
+// certificate against the key that will actually sign, and needs no public
+// key object at all.
 func (p *Pool) GetCertificateForKey(ctx context.Context, sel KeySelector) (*x509.Certificate, error) {
 	session, err := p.Acquire(ctx)
 	if err != nil {
@@ -460,6 +467,43 @@ func (p *Pool) GetCertificateForKey(ctx context.Context, sel KeySelector) (*x509
 
 	if !publicKeysEqual(cert.PublicKey, pub) {
 		return nil, fmt.Errorf("pkcs11pool: the certificate with CKA_ID %x does not belong to the key with that CKA_ID: the public keys differ", keyID)
+	}
+	return cert, nil
+}
+
+// GetCertificateFor returns the certificate the selector names, but only if
+// it certifies pub - the key the caller is going to sign with.
+//
+// This is the form to prefer. It asks the question that actually matters,
+// "does this certificate certify the key I sign with", rather than the proxy
+// question GetCertificateForKey asks, and it reads nothing from the token
+// beyond the certificate itself, so it works on tokens that expose no
+// CKO_PUBLIC_KEY object. Pass signer.Public() from the Signer that will
+// produce the signatures.
+//
+// It refuses when the keys differ and when they cannot be compared.
+func (p *Pool) GetCertificateFor(ctx context.Context, sel KeySelector, pub crypto.PublicKey) (*x509.Certificate, error) {
+	if pub == nil {
+		return nil, errors.New("pkcs11pool: no public key given to check the certificate against")
+	}
+
+	session, err := p.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pkcs11pool: acquire session: %w", err)
+	}
+	defer p.Release(session)
+
+	certHandle, err := p.FindCertificate(session, sel)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := p.ExtractCertificate(session, certHandle)
+	if err != nil {
+		return nil, err
+	}
+
+	if !publicKeysEqual(cert.PublicKey, pub) {
+		return nil, fmt.Errorf("pkcs11pool: the certificate (subject %q) does not certify the given key", cert.Subject)
 	}
 	return cert, nil
 }

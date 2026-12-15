@@ -270,3 +270,75 @@ func TestGetCertificateForKey(t *testing.T) {
 		}
 	})
 }
+
+func TestGetCertificateFor(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	ctx := context.Background()
+
+	kid, _, err := pool.GenerateECKey(ctx, "P-256")
+	if err != nil {
+		t.Fatalf("GenerateECKey: %v", err)
+	}
+	tokenSigner, err := NewSigner(pool, KeyByID([]byte(kid)))
+	if err != nil {
+		t.Fatalf("NewSigner: %v", err)
+	}
+
+	stranger, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("a certificate over the signing key is returned", func(t *testing.T) {
+		importCertificateWithPublicKey(t, pool, "signs-with-this", []byte(kid), "signs-with-this",
+			tokenSigner.Public(), tokenSigner)
+
+		cert, err := pool.GetCertificateFor(ctx, KeyByLabel("signs-with-this"), tokenSigner.Public())
+		if err != nil {
+			t.Fatalf("GetCertificateFor: %v", err)
+		}
+		if cert.Subject.CommonName != "signs-with-this" {
+			t.Errorf("CommonName = %q, want %q", cert.Subject.CommonName, "signs-with-this")
+		}
+	})
+
+	t.Run("a certificate over another key is refused", func(t *testing.T) {
+		if _, err := pool.GetCertificateFor(ctx, KeyByLabel("signs-with-this"), &stranger.PublicKey); err == nil {
+			t.Error("a certificate that does not certify the given key was accepted")
+		}
+	})
+
+	t.Run("no key to compare against is refused", func(t *testing.T) {
+		if _, err := pool.GetCertificateFor(ctx, KeyByLabel("signs-with-this"), nil); err == nil {
+			t.Error("a nil public key was accepted as a comparison")
+		}
+	})
+
+	// The reason this form exists: a token that exposes no CKO_PUBLIC_KEY
+	// object for its signing key, as a YubiHSM does. There is no key object
+	// under this certificate's CKA_ID at all, so GetCertificateForKey cannot
+	// answer - but the certificate is still perfectly good, and the caller
+	// holding the key can say so.
+	t.Run("no public key object on the token is still checkable", func(t *testing.T) {
+		importCertificateWithPublicKey(t, pool, "no-key-object", []byte("id-with-no-key-object"), "no-key-object",
+			&stranger.PublicKey, stranger)
+
+		if _, err := pool.GetCertificateForKey(ctx, KeyByLabel("no-key-object")); err == nil {
+			t.Error("GetCertificateForKey should refuse when no key object carries the CKA_ID")
+		}
+
+		cert, err := pool.GetCertificateFor(ctx, KeyByLabel("no-key-object"), &stranger.PublicKey)
+		if err != nil {
+			t.Fatalf("GetCertificateFor needs no key object on the token: %v", err)
+		}
+		if cert.Subject.CommonName != "no-key-object" {
+			t.Errorf("CommonName = %q, want %q", cert.Subject.CommonName, "no-key-object")
+		}
+	})
+}

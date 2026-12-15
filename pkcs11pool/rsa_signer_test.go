@@ -1,0 +1,145 @@
+package pkcs11pool
+
+import (
+	"crypto"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/sha512"
+	"testing"
+
+	"github.com/miekg/pkcs11"
+)
+
+// generateRSAKey creates an RSA key pair on the token and returns its public
+// half. The pool has no RSA key generation of its own, so this goes through
+// the context directly.
+func generateRSAKey(t *testing.T, p *Pool, label string) *rsa.PublicKey {
+	t.Helper()
+
+	sess, err := p.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer p.Release(sess)
+
+	pubTemplate := []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PUBLIC_KEY),
+		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, pkcs11.CKK_RSA),
+		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_VERIFY, true),
+		pkcs11.NewAttribute(pkcs11.CKA_MODULUS_BITS, 2048),
+		pkcs11.NewAttribute(pkcs11.CKA_PUBLIC_EXPONENT, []byte{1, 0, 1}),
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
+	}
+	privTemplate := []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
+		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, pkcs11.CKK_RSA),
+		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_PRIVATE, true),
+		pkcs11.NewAttribute(pkcs11.CKA_SIGN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
+	}
+
+	pubHandle, _, err := p.ctx.GenerateKeyPair(sess,
+		[]*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_RSA_PKCS_KEY_PAIR_GEN, nil)},
+		pubTemplate, privTemplate)
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+
+	pub, err := p.ExtractRSAPublicKey(sess, pubHandle)
+	if err != nil {
+		t.Fatalf("ExtractRSAPublicKey: %v", err)
+	}
+	return pub
+}
+
+// crypto.Signer's contract for an RSA key and a crypto.Hash opts is a PKCS#1
+// v1.5 signature that rsa.VerifyPKCS1v15 accepts. CKM_RSA_PKCS pads and
+// nothing else, so the DigestInfo has to be supplied; a bare digest produced
+// a signature of the right length that verified nowhere.
+func TestRSASignerVerifiesWithAStandardVerifier(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	pub := generateRSAKey(t, pool, "rsa-standard")
+	signer, err := NewSigner(pool, KeyByLabel("rsa-standard"))
+	if err != nil {
+		t.Fatalf("NewSigner: %v", err)
+	}
+	if got := signer.Algorithm(); got != "RS256" {
+		t.Errorf("Algorithm() = %q, want RS256", got)
+	}
+
+	msg := []byte("the payload a relying party will verify")
+
+	for name, tc := range map[string]struct {
+		hash   crypto.Hash
+		digest []byte
+	}{
+		"SHA-256": {crypto.SHA256, sha256.New().Sum(nil)},
+		"SHA-384": {crypto.SHA384, sha512.New384().Sum(nil)},
+		"SHA-512": {crypto.SHA512, sha512.New().Sum(nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := tc.hash.New()
+			h.Write(msg)
+			digest := h.Sum(nil)
+
+			sig, err := signer.Sign(nil, digest, tc.hash)
+			if err != nil {
+				t.Fatalf("Sign: %v", err)
+			}
+			if err := rsa.VerifyPKCS1v15(pub, tc.hash, digest, sig); err != nil {
+				t.Errorf("a standard verifier rejects the signature: %v", err)
+			}
+
+			// The shape this replaced: the bare digest, padded and nothing
+			// more. Asserting it does NOT verify keeps the test honest.
+			bare, err := signer.pool.signRawForTest(t, signer, digest)
+			if err != nil {
+				t.Fatalf("raw sign: %v", err)
+			}
+			if err := rsa.VerifyPKCS1v15(pub, tc.hash, digest, bare); err == nil {
+				t.Error("a bare-digest signature verified, so this test proves nothing")
+			}
+		})
+	}
+}
+
+// signRawForTest signs the bare digest with CKM_RSA_PKCS, reproducing the
+// behaviour before the DigestInfo was added.
+func (p *Pool) signRawForTest(t *testing.T, s *Signer, digest []byte) ([]byte, error) {
+	t.Helper()
+	sess, err := p.Acquire(t.Context())
+	if err != nil {
+		return nil, err
+	}
+	defer p.Release(sess)
+	priv, err := p.FindPrivateKey(sess, s.sel)
+	if err != nil {
+		return nil, err
+	}
+	return p.SignRSAPKCS(sess, priv, digest)
+}
+
+func TestRSASignerRejectsPSSAndUnknownHash(t *testing.T) {
+	digest := sha256.New().Sum(nil)
+
+	if _, err := pkcs1v15DigestInfo(digest, &rsa.PSSOptions{Hash: crypto.SHA256}); err == nil {
+		t.Error("RSA-PSS must be refused: CKM_RSA_PKCS cannot produce a PSS signature")
+	}
+	if _, err := pkcs1v15DigestInfo(digest, crypto.SHA1); err == nil {
+		t.Error("SHA-1 must be refused")
+	}
+	if _, err := pkcs1v15DigestInfo(digest[:16], crypto.SHA256); err == nil {
+		t.Error("a digest of the wrong length must be refused")
+	}
+	if _, err := pkcs1v15DigestInfo(digest, nil); err == nil {
+		t.Error("nil opts must be refused")
+	}
+}

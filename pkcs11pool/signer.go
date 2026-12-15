@@ -67,7 +67,7 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 		return nil, fmt.Errorf("pkcs11pool: acquire: %w", err)
 	}
 
-	sig, err := s.signWith(session, digest)
+	sig, err := s.signWith(session, digest, opts)
 	if err != nil {
 		// Attempt session recovery and retry.
 		newSession, recoverErr := s.pool.RecoverSession(session)
@@ -79,7 +79,7 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 			return nil, fmt.Errorf("pkcs11pool: sign failed and recovery failed: sign=%w, recover=%w", err, recoverErr)
 		}
 		session = newSession
-		sig, err = s.signWith(session, digest)
+		sig, err = s.signWith(session, digest, opts)
 		if err != nil {
 			s.pool.Release(session)
 			return nil, err
@@ -131,7 +131,7 @@ func (s *Signer) Algorithm() string {
 	}
 }
 
-func (s *Signer) signWith(session pkcs11.SessionHandle, digest []byte) ([]byte, error) {
+func (s *Signer) signWith(session pkcs11.SessionHandle, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	privHandle, err := s.pool.FindPrivateKey(session, s.sel)
 	if err != nil {
 		return nil, err
@@ -145,7 +145,14 @@ func (s *Signer) signWith(session pkcs11.SessionHandle, digest []byte) ([]byte, 
 		}
 		return s.pool.SignECDSA(session, privHandle, digest)
 	case pkcs11.CKK_RSA:
-		return s.pool.SignRSAPKCS(session, privHandle, digest)
+		// CKM_RSA_PKCS pads and nothing else, so the DigestInfo is built
+		// here. Without it the token signs a bare digest and the result,
+		// though well-formed, verifies nowhere.
+		wrapped, err := pkcs1v15DigestInfo(digest, opts)
+		if err != nil {
+			return nil, err
+		}
+		return s.pool.SignRSAPKCS(session, privHandle, wrapped)
 	default:
 		return nil, fmt.Errorf("pkcs11pool: unsupported key type for signing: %d", s.keyType)
 	}

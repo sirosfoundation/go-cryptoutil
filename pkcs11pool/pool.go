@@ -666,6 +666,15 @@ func (p *Pool) ExtractPublicKey(session pkcs11.SessionHandle, handle pkcs11.Obje
 		return p.ExtractECPublicKey(session, handle)
 	case pkcs11.CKK_RSA:
 		return p.ExtractRSAPublicKey(session, handle)
+	case ckkECEdwards:
+		// The curve is dropped here because this signature has nowhere to
+		// put it. That costs nothing for Ed25519, which comes back as a
+		// typed ed25519.PublicKey, but an Ed448 key is raw bytes that no
+		// longer say which curve they are from. A caller that needs to know
+		// calls ExtractEdwardsPublicKey, which returns the curve alongside;
+		// Signer does exactly that.
+		pub, _, err := p.ExtractEdwardsPublicKey(session, handle)
+		return pub, err
 	default:
 		return nil, fmt.Errorf("pkcs11pool: unsupported key type: %d", kt)
 	}

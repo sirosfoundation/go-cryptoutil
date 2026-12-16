@@ -109,7 +109,7 @@ func NewSigner(pool *Pool, sel KeySelector, opts ...SignerOption) (*Signer, erro
 // setAlgorithm records a configured algorithm name after checking the key
 // can actually be named by it.
 //
-// Refused here, at construction, rather than honoured and discovered later:
+// Refused here, at construction, rather than honored and discovered later:
 // a signer that reports an algorithm its key cannot produce makes a
 // signature every verifier rejects, and the failure appears at the relying
 // party rather than at the deployment that misconfigured it.

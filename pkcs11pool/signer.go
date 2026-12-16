@@ -24,11 +24,43 @@ type Signer struct {
 	// back as raw bytes, which carry no curve of their own, so the curve is
 	// remembered here rather than guessed from the length later.
 	edCurve edwardsCurve
+	// algorithm is the JWS name this key is configured to be named by,
+	// empty unless WithAlgorithm was given. It overrides only the name
+	// Algorithm reports; which signature a Sign produces is still decided
+	// by the opts passed to Sign.
+	algorithm string
+}
+
+// SignerOption configures a Signer at construction.
+type SignerOption func(*signerOptions)
+
+type signerOptions struct {
+	algorithm string
+}
+
+// WithAlgorithm fixes the JWS algorithm name Algorithm reports for this key.
+//
+// This exists because an RSA key does not name its own hash. The key fixes
+// the algorithm for EC and Edwards keys, so there the option can only
+// confirm what the key already says and is refused when it contradicts it;
+// for RSA it is the only way to ask for RS384, RS512 or a PSS name, since
+// the default is RS256 and is no longer guessed from the modulus (#72).
+//
+// An algorithm the key cannot produce is refused by NewSigner rather than
+// stored, so a misconfiguration stops the signer being built instead of
+// surfacing as a rejected signature at a relying party.
+func WithAlgorithm(alg string) SignerOption {
+	return func(o *signerOptions) { o.algorithm = alg }
 }
 
 // NewSigner creates a crypto.Signer for the key identified by sel.
 // It resolves the public key once during construction.
-func NewSigner(pool *Pool, sel KeySelector) (*Signer, error) {
+func NewSigner(pool *Pool, sel KeySelector, opts ...SignerOption) (*Signer, error) {
+	var o signerOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	session, err := pool.Acquire(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("pkcs11pool: signer acquire: %w", err)
@@ -50,7 +82,11 @@ func NewSigner(pool *Pool, sel KeySelector) (*Signer, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &Signer{pool: pool, sel: sel, publicKey: pubKey, keyType: kt, edCurve: curve}, nil
+		signer := &Signer{pool: pool, sel: sel, publicKey: pubKey, keyType: kt, edCurve: curve}
+		if err := signer.setAlgorithm(o.algorithm); err != nil {
+			return nil, err
+		}
+		return signer, nil
 	}
 
 	pubKey, err := pool.ExtractPublicKey(session, pubHandle)
@@ -58,12 +94,56 @@ func NewSigner(pool *Pool, sel KeySelector) (*Signer, error) {
 		return nil, err
 	}
 
-	return &Signer{
+	signer := &Signer{
 		pool:      pool,
 		sel:       sel,
 		publicKey: pubKey,
 		keyType:   kt,
-	}, nil
+	}
+	if err := signer.setAlgorithm(o.algorithm); err != nil {
+		return nil, err
+	}
+	return signer, nil
+}
+
+// setAlgorithm records a configured algorithm name after checking the key
+// can actually be named by it.
+//
+// Refused here, at construction, rather than honoured and discovered later:
+// a signer that reports an algorithm its key cannot produce makes a
+// signature every verifier rejects, and the failure appears at the relying
+// party rather than at the deployment that misconfigured it.
+func (s *Signer) setAlgorithm(alg string) error {
+	if alg == "" {
+		return nil
+	}
+
+	// What the key itself says, which is the whole answer for everything
+	// but RSA.
+	natural := s.Algorithm()
+
+	switch s.publicKey.(type) {
+	case *rsa.PublicKey:
+		switch alg {
+		case "RS256", "RS384", "RS512", "PS256", "PS384", "PS512":
+			s.algorithm = alg
+			return nil
+		default:
+			return fmt.Errorf("pkcs11pool: algorithm %q is not an RSA JWS algorithm", alg)
+		}
+	default:
+		// EC and Edwards keys name themselves. An option that agrees is
+		// accepted so a deployment may state it explicitly; one that
+		// disagrees is a configuration error, not a preference.
+		if natural == "" {
+			return fmt.Errorf("pkcs11pool: this key has no JWS algorithm, so %q cannot be configured for it", alg)
+		}
+		if alg != natural {
+			return fmt.Errorf("pkcs11pool: algorithm %q was configured, but this key can only be %q", alg, natural)
+		}
+		s.algorithm = alg
+		return nil
+	}
 }
 
 // Public returns the public key.
@@ -130,6 +210,12 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byt
 // unsupported-key-type case. Callers must treat "" as a refusal, not as a
 // default.
 func (s *Signer) Algorithm() string {
+	// A configured name wins. NewSigner has already checked the key can be
+	// named by it, so there is nothing to re-validate here.
+	if s.algorithm != "" {
+		return s.algorithm
+	}
+
 	// Edwards keys are named by the curve recorded when the signer was
 	// built: an Ed448 public key arrives as raw bytes and carries no Go type
 	// to switch on. RFC 8037 section 3.1 gives both curves the one algorithm
@@ -162,15 +248,13 @@ func (s *Signer) Algorithm() string {
 			return ""
 		}
 	case *rsa.PublicKey:
-		bits := pub.N.BitLen()
-		switch {
-		case bits >= 4096:
-			return "RS512"
-		case bits >= 3072:
-			return "RS384"
-		default:
-			return "RS256"
-		}
+		// RS256, whatever the modulus, unless WithAlgorithm said
+		// otherwise. No specification ties the hash to the key size: RFC
+		// 7518 section 3.3 pairs RS256/384/512 with the hash alone. This
+		// used to return RS512 at 4096 bits, so a deployment that grew its
+		// HSM key silently renamed its algorithm and was refused by every
+		// relying party configured for RS256. See issue #72.
+		return "RS256"
 	default:
 		return ""
 	}

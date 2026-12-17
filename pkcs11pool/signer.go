@@ -38,6 +38,10 @@ type signerOptions struct {
 	algorithm string
 }
 
+// rsaMinKeyBits is the smallest RSA modulus RFC 7518 section 3.3 permits
+// for the RS* and PS* algorithms.
+const rsaMinKeyBits = 2048
+
 // WithAlgorithm fixes the JWS algorithm name Algorithm reports for this key.
 //
 // This exists because an RSA key does not name its own hash. The key fixes
@@ -48,7 +52,9 @@ type signerOptions struct {
 //
 // An algorithm the key cannot produce is refused by NewSigner rather than
 // stored, so a misconfiguration stops the signer being built instead of
-// surfacing as a rejected signature at a relying party.
+// surfacing as a rejected signature at a relying party. That includes an
+// RSA key below the 2048-bit floor RFC 7518 section 3.3 sets for RS* and
+// PS*; a key with no algorithm configured is left alone.
 func WithAlgorithm(alg string) SignerOption {
 	return func(o *signerOptions) { o.algorithm = alg }
 }
@@ -122,15 +128,28 @@ func (s *Signer) setAlgorithm(alg string) error {
 	// but RSA.
 	natural := s.Algorithm()
 
-	switch s.publicKey.(type) {
+	switch pub := s.publicKey.(type) {
 	case *rsa.PublicKey:
 		switch alg {
 		case "RS256", "RS384", "RS512", "PS256", "PS384", "PS512":
-			s.algorithm = alg
-			return nil
 		default:
 			return fmt.Errorf("pkcs11pool: algorithm %q is not an RSA JWS algorithm", alg)
 		}
+
+		// RFC 7518 section 3.3 requires a key of at least 2048 bits for
+		// every RS* and PS* algorithm. PSS makes the point concrete:
+		// PS512 wants a 64-byte salt and a 1024-bit modulus has room for
+		// 62, so pssMechanism refuses the signature this signer just
+		// promised to make. Refuse the configuration instead, where the
+		// deployment can read why.
+		if bits := pub.N.BitLen(); bits < rsaMinKeyBits {
+			return fmt.Errorf(
+				"pkcs11pool: algorithm %q needs an RSA key of at least %d bits (RFC 7518 section 3.3); this key is %d",
+				alg, rsaMinKeyBits, bits)
+		}
+
+		s.algorithm = alg
+		return nil
 	default:
 		// EC and Edwards keys name themselves. An option that agrees is
 		// accepted so a deployment may state it explicitly; one that

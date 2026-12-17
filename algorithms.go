@@ -133,15 +133,21 @@ func (r *AlgorithmRegistry) ForKey(pub crypto.PublicKey) (*Algorithm, error) {
 		}
 		return nil, fmt.Errorf("cryptoutil: unsupported elliptic curve %q", name)
 	case *rsa.PublicKey:
-		bits := k.N.BitLen()
-		switch {
-		case bits >= 4096:
-			return algRS512, nil
-		case bits >= 3072:
-			return algRS384, nil
-		default:
-			return algRS256, nil
-		}
+		// RS256, whatever the modulus. No specification ties the hash to
+		// the key size: RFC 7518 section 3.3 pairs RS256/384/512 with the
+		// hash alone and constrains the key only to a 2048-bit minimum, so
+		// RS256 with a 4096-bit key is ordinary and widely deployed.
+		//
+		// This used to return RS384 at 3072 bits and RS512 at 4096, which
+		// meant a deployment that grew its key silently renamed its
+		// algorithm and was then refused by every relying party configured
+		// for RS256. A caller that wants a wider hash says so; it is not
+		// inferred from the key. See issue #72.
+		//
+		// The EC branch above is the model: it follows the curve's named
+		// identity and refuses a curve it does not know, rather than
+		// guessing from a bit length.
+		return algRS256, nil
 	case ed25519.PublicKey:
 		return algEdDSA, nil
 	}

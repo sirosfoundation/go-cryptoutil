@@ -42,28 +42,31 @@ func TestByXMLDSIG(t *testing.T) {
 	}
 }
 
+// TestForKeyRSA pins that the modulus does not choose the hash.
+//
+// This test used to assert the opposite - 3072 bits meant RS384, 4096 meant
+// RS512 - and that is the rule issue #72 removed. No specification ties the
+// two: RFC 7518 section 3.3 pairs RS256/384/512 with the hash alone and
+// constrains the key only to a 2048-bit minimum, so RS256 with a 4096-bit
+// key is ordinary. A deployment that grew its key silently renamed its
+// algorithm and was then refused by relying parties configured for RS256.
+//
+// A caller wanting a wider hash names it; for a token-held key that is
+// pkcs11pool's WithAlgorithm.
 func TestForKeyRSA(t *testing.T) {
 	reg := NewAlgorithmRegistry()
 
-	tests := []struct {
-		bits    int
-		wantJWS string
-	}{
-		{2048, "RS256"},
-		{3072, "RS384"},
-		{4096, "RS512"},
-	}
-	for _, tc := range tests {
-		key, err := rsa.GenerateKey(rand.Reader, tc.bits)
+	for _, bits := range []int{2048, 3072, 4096} {
+		key, err := rsa.GenerateKey(rand.Reader, bits)
 		if err != nil {
-			t.Fatalf("rsa.GenerateKey(%d): %v", tc.bits, err)
+			t.Fatalf("rsa.GenerateKey(%d): %v", bits, err)
 		}
 		a, err := reg.ForKey(&key.PublicKey)
 		if err != nil {
-			t.Fatalf("ForKey RSA-%d: %v", tc.bits, err)
+			t.Fatalf("ForKey RSA-%d: %v", bits, err)
 		}
-		if a.JWS != tc.wantJWS {
-			t.Errorf("ForKey RSA-%d: JWS = %q, want %q", tc.bits, a.JWS, tc.wantJWS)
+		if a.JWS != "RS256" {
+			t.Errorf("ForKey RSA-%d: JWS = %q, want RS256", bits, a.JWS)
 		}
 	}
 }

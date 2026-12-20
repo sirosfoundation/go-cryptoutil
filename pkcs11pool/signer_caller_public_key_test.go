@@ -647,3 +647,96 @@ func TestEachKeyTypeIsNamed(t *testing.T) {
 		t.Errorf("an unnamed key type must still describe itself, got %q", got)
 	}
 }
+
+// The RSA provers have their own mismatch path, under each padding. Only the
+// ECDSA one was exercised before, and the three do not share the comparison.
+func TestAnRSAPublicKeyFromAnotherKeyIsRefused(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	generateRSAKey(t, pool, "rsa-mine")
+	theirs := generateRSAKey(t, pool, "rsa-theirs")
+
+	for name, opts := range map[string][]SignerOption{
+		"under PKCS#1 v1.5": nil,
+		"under PSS":         {WithAlgorithm("PS256")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := NewSignerForPublicKey(pool, KeyByLabel("rsa-mine"), theirs, opts...)
+			if err == nil {
+				t.Fatal("an RSA public key belonging to a different private key was accepted")
+			}
+			if !strings.Contains(err.Error(), "does not belong") {
+				t.Errorf("error should say the key pair does not match, got: %v", err)
+			}
+		})
+	}
+}
+
+// A selector that names nothing is a missing key, not an ambiguous one.
+func TestASelectorThatNamesNoPrivateKeyIsRefused(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	_, pub := generateECKeyWithoutPublicObject(t, pool, "P-256")
+
+	_, err = NewSignerForPublicKey(pool, KeyByLabel("no-such-key"), pub)
+	if err == nil {
+		t.Fatal("a signer was built for a key the token does not hold")
+	}
+	if !strings.Contains(err.Error(), "not found") {
+		t.Errorf("error should say the key was not found, got: %v", err)
+	}
+}
+
+// proveKeyPair refuses a key type it has no prover for, rather than
+// returning a signer whose pair was never checked.
+func TestAKeyTypeWithNoProverIsRefused(t *testing.T) {
+	s := &Signer{keyType: pkcs11.CKK_DSA, publicKey: ed25519.PublicKey(make([]byte, ed25519.PublicKeySize))}
+	if err := s.proveKeyPair(0, 0); err == nil {
+		t.Error("a key type with no prover must be refused")
+	}
+}
+
+// A certificate object the token holds but cannot be parsed is an error,
+// not a signer built from whatever came back.
+func TestAnUnreadableCertificateIsRefused(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	kid, _ := generateECKeyWithoutPublicObject(t, pool, "P-256")
+	sel := KeyByID([]byte(kid))
+
+	session, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = pool.Ctx().CreateObject(session, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_CERTIFICATE),
+		pkcs11.NewAttribute(pkcs11.CKA_CERTIFICATE_TYPE, pkcs11.CKC_X_509),
+		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_ID, sel.ID),
+		pkcs11.NewAttribute(pkcs11.CKA_SUBJECT, []byte{0x30, 0x00}),
+		pkcs11.NewAttribute(pkcs11.CKA_VALUE, []byte("this is not a certificate")),
+	})
+	pool.Release(session)
+	if err != nil {
+		t.Skipf("this token refused to store an unparseable certificate: %v", err)
+	}
+
+	if _, err := NewSignerFromCertificate(pool, sel); err == nil {
+		t.Fatal("a signer was built from a certificate that does not parse")
+	}
+}

@@ -59,15 +59,35 @@ type SignOptions struct {
 }
 
 // DataIntegrityProof represents a W3C Data Integrity proof.
+//
+// Context carries the proof's own "@context". The signature covers it:
+// eddsa-jcs-2022 section 3.3.1 step 2 copies the document's "@context" into
+// the proof configuration before canonicalization, and verification refuses a
+// proof whose context does not match the document's. A proof read into this
+// struct and written back out without it is therefore unverifiable, which is
+// what this field exists to prevent. See issue #50.
+//
+// It is raw JSON rather than a Go type because "@context" is a string, an
+// array or an object depending on the document, and because an explicit null
+// has to survive the trip distinctly from an absent key - a proof that said
+// null must not come back saying nothing. Raw bytes give exactly that: an
+// absent key leaves the field nil and is written back absent, while a null
+// leaves the four bytes "null" and is written back as null.
+//
+// omitempty, not omitzero: both keep "null", since those four bytes are
+// neither empty nor zero, but a caller that clears the field to an empty,
+// non-nil value is a document under omitempty and a marshalling error under
+// omitzero - a slice is zero only when it is nil.
 type DataIntegrityProof struct {
-	Type               string `json:"type"`
-	Cryptosuite        string `json:"cryptosuite"`
-	VerificationMethod string `json:"verificationMethod"`
-	ProofPurpose       string `json:"proofPurpose"`
-	Created            string `json:"created"`
-	ProofValue         string `json:"proofValue"`
-	Domain             string `json:"domain,omitempty"`
-	Challenge          string `json:"challenge,omitempty"`
+	Context            jsontext.Value `json:"@context,omitempty"`
+	Type               string         `json:"type"`
+	Cryptosuite        string         `json:"cryptosuite"`
+	VerificationMethod string         `json:"verificationMethod"`
+	ProofPurpose       string         `json:"proofPurpose"`
+	Created            string         `json:"created"`
+	ProofValue         string         `json:"proofValue"`
+	Domain             string         `json:"domain,omitempty"`
+	Challenge          string         `json:"challenge,omitempty"`
 }
 
 // Sign creates a Data Integrity proof for a JSON document using eddsa-jcs-2022.

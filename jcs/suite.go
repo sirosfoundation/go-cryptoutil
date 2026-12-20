@@ -76,7 +76,7 @@ type SignOptions struct {
 //
 // omitempty, not omitzero: both keep "null", since those four bytes are
 // neither empty nor zero, but a caller that clears the field to an empty,
-// non-nil value is a document under omitempty and a marshalling error under
+// non-nil value is a document under omitempty and a marshaling error under
 // omitzero - a slice is zero only when it is nil.
 type DataIntegrityProof struct {
 	Context            jsontext.Value `json:"@context,omitempty"`

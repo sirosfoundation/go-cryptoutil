@@ -216,16 +216,28 @@ func (p *Pool) releaseCount() {
 	p.dropClaimLocked()
 }
 
-// dropClaimLocked decrements the in-use count and broadcasts at zero. The
-// floor at zero keeps a double Release - which is a caller bug, not this
-// package's - from making Close wait for a session that is already back.
+// dropClaimLocked decrements the in-use count and, when the last claim
+// goes, finishes a teardown Close had to defer. The floor at zero keeps a
+// double Release - which is a caller bug, not this package's - from making
+// Close wait for a session that is already back.
+//
+// The teardown belongs HERE rather than in Release, because a claim is not
+// always a session. A caller queued for one holds a claim and no handle, and
+// gives it up through releaseCount when its context expires. With the
+// teardown in Release only, this order left a closed pool open forever: the
+// holder releases, sees the queued caller still counted and defers; the
+// queued caller then gives up, reaches zero, and had nothing to run.
 func (p *Pool) dropClaimLocked() {
 	if p.inUse > 0 {
 		p.inUse--
 	}
-	if p.inUse == 0 {
-		p.idle.Broadcast()
+	if p.inUse != 0 {
+		return
 	}
+	if p.closed && !p.tornDown {
+		p.tearDownLocked()
+	}
+	p.idle.Broadcast()
 }
 
 // Release returns a session to the pool.
@@ -255,15 +267,10 @@ func (p *Pool) Release(sess pkcs11.SessionHandle) {
 	}
 
 	// The send cannot block: the channel holds PoolSize and no more
-	// sessions than that exist.
+	// sessions than that exist. It happens before the claim is dropped so
+	// that a teardown triggered by that drop drains this session too.
 	p.pool <- sess
 	p.dropClaimLocked()
-
-	// The last session home after Close is what finishes the teardown:
-	// Close could not do it while this one was out.
-	if p.closed && p.inUse == 0 {
-		p.tearDownLocked()
-	}
 }
 
 // RecoverSession replaces a broken session with a fresh one.

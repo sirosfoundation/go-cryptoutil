@@ -531,3 +531,119 @@ func generateRSAKeyAllowing(t *testing.T, p *Pool, label string, mechs ...uint) 
 	}
 	return pub
 }
+
+// Ed25519 on a token that holds no public-key object. This is the third
+// prover, and the only one whose probe signs the message rather than a
+// digest.
+func TestAnEd25519KeyWithNoPublicObjectCanStillSign(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	const label = "ed25519-no-public"
+	pubHandle := generateEdwardsKey(t, pool, label, oidEd25519)
+
+	session, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	raw, _, err := pool.ExtractEdwardsPublicKey(session, pubHandle)
+	if err != nil {
+		pool.Release(session)
+		t.Fatalf("ExtractEdwardsPublicKey: %v", err)
+	}
+	if err := pool.Ctx().DestroyObject(session, pubHandle); err != nil {
+		pool.Release(session)
+		t.Fatalf("DestroyObject: %v", err)
+	}
+	pool.Release(session)
+
+	pub, ok := raw.(ed25519.PublicKey)
+	if !ok {
+		t.Fatalf("expected an ed25519.PublicKey, got %T", raw)
+	}
+
+	signer, err := NewSignerForPublicKey(pool, KeyByLabel(label), pub)
+	if err != nil {
+		t.Fatalf("NewSignerForPublicKey: %v", err)
+	}
+	if alg := signer.Algorithm(); alg != "EdDSA" {
+		t.Errorf("Algorithm() = %q, want EdDSA", alg)
+	}
+
+	message := []byte("PureEdDSA signs the message, not a digest")
+	sig, err := signer.Sign(rand.Reader, message, crypto.Hash(0))
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if !ed25519.Verify(pub, message, sig) {
+		t.Error("the signature does not verify under the public key the signer was built with")
+	}
+
+	// And the proof is a real one on this path too.
+	other, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewSignerForPublicKey(pool, KeyByLabel(label), other); err == nil {
+		t.Error("an Ed25519 public key from another key was accepted")
+	}
+}
+
+// NewSignerFromCertificate has nothing to take a public key from when the
+// token holds no certificate under the selector.
+func TestACertificateIsNeededToBuildFromOne(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	kid, _ := generateECKeyWithoutPublicObject(t, pool, "P-256")
+
+	if _, err := NewSignerFromCertificate(pool, KeyByID([]byte(kid))); err == nil {
+		t.Fatal("a signer was built with no certificate to take a public key from")
+	}
+}
+
+// A public key that is the right type but not a usable key is named as such,
+// rather than reaching a mechanism and coming back as a token error.
+func TestAnIncompletePublicKeyIsNamed(t *testing.T) {
+	for name, pub := range map[string]crypto.PublicKey{
+		"an EC key with no curve":    &ecdsa.PublicKey{X: big.NewInt(1), Y: big.NewInt(2)},
+		"an EC key with no point":    &ecdsa.PublicKey{Curve: elliptic.P256()},
+		"an RSA key with no modulus": &rsa.PublicKey{E: 65537},
+		"an RSA key with no exponent": &rsa.PublicKey{
+			N: big.NewInt(1),
+		},
+		"an Ed25519 key of the wrong length": ed25519.PublicKey(make([]byte, 31)),
+		"a symmetric key":                    []byte("not a public key at all"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := keyTypeForPublicKey(pub); err == nil {
+				t.Errorf("%s was accepted", name)
+			}
+		})
+	}
+}
+
+// keyTypeName is only ever read in an error message, so what matters is
+// that it names each type this package can sign with.
+func TestEachKeyTypeIsNamed(t *testing.T) {
+	for kt, want := range map[uint]string{
+		pkcs11.CKK_EC:  "ECDSA",
+		pkcs11.CKK_RSA: "RSA",
+		ckkECEdwards:   "Edwards",
+	} {
+		if got := keyTypeName(kt); got != want {
+			t.Errorf("keyTypeName(%d) = %q, want %q", kt, got, want)
+		}
+	}
+	if got := keyTypeName(pkcs11.CKK_DSA); got == "" || got == "ECDSA" {
+		t.Errorf("an unnamed key type must still describe itself, got %q", got)
+	}
+}

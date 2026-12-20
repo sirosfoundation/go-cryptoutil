@@ -156,19 +156,24 @@ func sameJSONKey(t *testing.T, got, want []byte) bool {
 func TestAClearedContextIsAProofWithoutOne(t *testing.T) {
 	p := DataIntegrityProof{Type: ProofTypeDataIntegrity, Context: jsontext.Value{}}
 
+	// Compared against a proof with no @context at all, so the assertion
+	// names what must happen - the key is omitted - rather than only ruling
+	// out null. An output carrying "@context":[] or "" would fail this.
+	const noContext = `{"type":"DataIntegrityProof"}`
+
 	out, err := stdjson.Marshal(p)
 	if err != nil {
 		t.Fatalf("a cleared context must marshal, not fail: %v", err)
 	}
-	if sameJSONKey(t, out, []byte(`{"@context":null}`)) {
-		t.Errorf("a cleared context must be absent, not null: %s", out)
+	if !sameJSONKey(t, out, []byte(noContext)) {
+		t.Errorf("a cleared context must be omitted entirely: %s", out)
 	}
 
 	out, err = jsonv2.Marshal(p, jsonv1.DefaultOptionsV1())
 	if err != nil {
 		t.Fatalf("a cleared context must marshal, not fail: %v", err)
 	}
-	if sameJSONKey(t, out, []byte(`{"@context":null}`)) {
-		t.Errorf("a cleared context must be absent, not null: %s", out)
+	if !sameJSONKey(t, out, []byte(noContext)) {
+		t.Errorf("a cleared context must be omitted entirely: %s", out)
 	}
 }

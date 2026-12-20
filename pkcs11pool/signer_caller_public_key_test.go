@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
 	"math/big"
 	"strings"
 	"testing"
@@ -382,4 +383,151 @@ func TestAP384KeyWithNoPublicObjectCanStillSign(t *testing.T) {
 	if alg := signer.Algorithm(); alg != "ES384" {
 		t.Errorf("Algorithm() = %q, want ES384", alg)
 	}
+}
+
+// A selector that names two private keys is refused. FindPrivateKey takes
+// the first match and Sign repeats the lookup on every checkout, so the pair
+// proved at construction need not be the pair signed with later - which
+// would defeat the proof these constructors exist for.
+func TestASelectorThatNamesTwoPrivateKeysIsRefused(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	const label = "two-keys-one-label"
+	pub := generateRSAKey(t, pool, label)
+	generateRSAKey(t, pool, label)
+
+	_, err = NewSignerForPublicKey(pool, KeyByLabel(label), pub)
+	if err == nil {
+		t.Fatal("an ambiguous selector was accepted")
+	}
+	if !strings.Contains(err.Error(), "more than one private key") {
+		t.Errorf("error should name the ambiguity, got: %v", err)
+	}
+}
+
+// The probe signs under the mechanism this signer will actually use, which
+// for RSA is decided by the configured algorithm. A key the token restricts
+// to one of the two paddings must not be refused on the other.
+func TestTheRSAProbeFollowsTheConfiguredAlgorithm(t *testing.T) {
+	for _, tc := range []struct {
+		algorithm string
+		wantHash  crypto.Hash
+		wantPSS   bool
+	}{
+		{"", crypto.SHA256, false},
+		{"RS256", crypto.SHA256, false},
+		{"RS384", crypto.SHA384, false},
+		{"RS512", crypto.SHA512, false},
+		{"PS256", crypto.SHA256, true},
+		{"PS384", crypto.SHA384, true},
+		{"PS512", crypto.SHA512, true},
+	} {
+		t.Run(tc.algorithm, func(t *testing.T) {
+			hash, pss := rsaProbeOptions(tc.algorithm)
+			if hash != tc.wantHash {
+				t.Errorf("hash = %v, want %v", hash, tc.wantHash)
+			}
+			if (pss != nil) != tc.wantPSS {
+				t.Errorf("PSS = %v, want %v", pss != nil, tc.wantPSS)
+			}
+			if pss != nil && pss.Hash != tc.wantHash {
+				t.Errorf("PSS hash = %v, want %v", pss.Hash, tc.wantHash)
+			}
+		})
+	}
+}
+
+// End to end on a key the token will only sign with CKM_RSA_PKCS_PSS: the
+// default probe is refused by the token, and a PS256 signer is built.
+func TestAPSSOnlyKeyIsProvedUnderPSS(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	const label = "pss-only"
+	pub := generateRSAKeyAllowing(t, pool, label, pkcs11.CKM_RSA_PKCS_PSS)
+
+	if _, err := NewSignerForPublicKey(pool, KeyByLabel(label), pub); err == nil {
+		t.Skip("this token does not enforce CKA_ALLOWED_MECHANISMS, so a PKCS#1 v1.5 probe is not refused and the PSS path cannot be told apart here")
+	}
+
+	signer, err := NewSignerForPublicKey(pool, KeyByLabel(label), pub, WithAlgorithm("PS256"))
+	if err != nil {
+		t.Fatalf("a PS256 signer must be built for a PSS-only key: %v", err)
+	}
+
+	digest := sha256.Sum256([]byte("a message to sign"))
+	opts := &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthEqualsHash}
+	sig, err := signer.Sign(rand.Reader, digest[:], opts)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if err := rsa.VerifyPSS(pub, crypto.SHA256, digest[:], sig, opts); err != nil {
+		t.Errorf("the signature does not verify: %v", err)
+	}
+}
+
+// generateRSAKeyAllowing creates an RSA key the token is told to use with
+// only the given mechanisms.
+func generateRSAKeyAllowing(t *testing.T, p *Pool, label string, mechs ...uint) *rsa.PublicKey {
+	t.Helper()
+
+	sess, err := p.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer p.Release(sess)
+
+	// CKA_ALLOWED_MECHANISMS is an array of CK_MECHANISM_TYPE, which is a
+	// CK_ULONG. miekg/pkcs11 has no typed value for it, so the bytes are
+	// laid out by hand: 8 bytes little-endian each, which is what the
+	// module ABI is on the linux/amd64 this test runs on. A token on
+	// another ABI reads them as something else and refuses the key, which
+	// the skip below turns into a skip rather than a failure.
+	allowed := make([]byte, 0, len(mechs)*8)
+	for _, m := range mechs {
+		var word [8]byte
+		binary.LittleEndian.PutUint64(word[:], uint64(m))
+		allowed = append(allowed, word[:]...)
+	}
+
+	pubTemplate := []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PUBLIC_KEY),
+		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, pkcs11.CKK_RSA),
+		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_VERIFY, true),
+		pkcs11.NewAttribute(pkcs11.CKA_MODULUS_BITS, 2048),
+		pkcs11.NewAttribute(pkcs11.CKA_PUBLIC_EXPONENT, []byte{1, 0, 1}),
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
+	}
+	privTemplate := []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
+		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, pkcs11.CKK_RSA),
+		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_PRIVATE, true),
+		pkcs11.NewAttribute(pkcs11.CKA_SIGN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
+		pkcs11.NewAttribute(pkcs11.CKA_ALLOWED_MECHANISMS, allowed),
+	}
+
+	pubHandle, _, err := p.ctx.GenerateKeyPair(sess,
+		[]*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_RSA_PKCS_KEY_PAIR_GEN, nil)},
+		pubTemplate, privTemplate)
+	if err != nil {
+		t.Skipf("this token refused CKA_ALLOWED_MECHANISMS: %v", err)
+	}
+
+	pub, err := p.ExtractRSAPublicKey(sess, pubHandle)
+	if err != nil {
+		t.Fatalf("ExtractRSAPublicKey: %v", err)
+	}
+	return pub
 }

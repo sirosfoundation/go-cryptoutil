@@ -54,7 +54,7 @@ func NewSignerForPublicKey(pool *Pool, sel KeySelector, pub crypto.PublicKey, op
 	}
 	defer pool.Release(session)
 
-	privHandle, err := pool.FindPrivateKey(session, sel)
+	privHandle, err := pool.findTheOnlyPrivateKey(session, sel)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +118,52 @@ func NewSignerFromCertificate(pool *Pool, sel KeySelector, opts ...SignerOption)
 	pool.Release(session)
 
 	return NewSignerForPublicKey(pool, sel, cert.PublicKey, opts...)
+}
+
+// findTheOnlyPrivateKey locates the private key for sel and refuses a
+// selector that matches more than one.
+//
+// FindPrivateKey takes the first match, and Sign repeats that lookup on every
+// checkout. Two private keys under one selector would let the probe prove one
+// of them while a later lookup takes the other, so the signer would hand back
+// signatures that do not verify under Public() - the exact failure these
+// constructors exist to prevent. FindCertificate already refuses an ambiguous
+// selector, for the same reason.
+//
+// An empty selector is not refused here, unlike in FindCertificate: a token
+// holding exactly one private key is answered unambiguously by it, and that
+// is a layout NewSigner has always served. Only ambiguity is refused.
+func (p *Pool) findTheOnlyPrivateKey(session pkcs11.SessionHandle, sel KeySelector) (pkcs11.ObjectHandle, error) {
+	template := []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
+	}
+	if sel.Label != "" {
+		template = append(template, pkcs11.NewAttribute(pkcs11.CKA_LABEL, sel.Label))
+	}
+	if sel.ID != nil {
+		template = append(template, pkcs11.NewAttribute(pkcs11.CKA_ID, sel.ID))
+	}
+
+	if err := p.ctx.FindObjectsInit(session, template); err != nil {
+		return 0, fmt.Errorf("pkcs11pool: find init (private): %w", err)
+	}
+	defer p.ctx.FindObjectsFinal(session) //nolint:errcheck
+
+	// Two asked for, so a second match is seen rather than inferred.
+	handles, _, err := p.ctx.FindObjects(session, 2)
+	if err != nil {
+		return 0, fmt.Errorf("pkcs11pool: find objects (private): %w", err)
+	}
+	switch len(handles) {
+	case 0:
+		return 0, fmt.Errorf("pkcs11pool: private key not found (label=%q, id=%x)", sel.Label, sel.ID)
+	case 1:
+		return handles[0], nil
+	default:
+		return 0, fmt.Errorf(
+			"pkcs11pool: the selector (label=%q, id=%x) matches more than one private key, so the key proved here might not be the key signed with later",
+			sel.Label, sel.ID)
+	}
 }
 
 // keyTypeForPublicKey names the CKA_KEY_TYPE a public key of this Go type
@@ -221,24 +267,42 @@ func (s *Signer) proveECDSAKeyPair(session pkcs11.SessionHandle, priv pkcs11.Obj
 	return nil
 }
 
-// proveRSAKeyPair signs the probe's digest with CKM_RSA_PKCS and checks it
-// under the public key supplied.
+// proveRSAKeyPair signs the probe and checks it under the public key
+// supplied, using the mechanism this signer will actually sign with.
 //
-// PKCS#1 v1.5 rather than PSS on purpose: it is the mechanism this package
-// signs an RSA key with by default, and it is the one every token that can
-// sign at all implements. Probing under PSS would refuse a token that holds
-// a perfectly usable key and lacks CKM_RSA_PKCS_PSS. The probe proves which
-// private key answered, which does not depend on the padding either way.
+// Which mechanism that is comes from the configured algorithm, because an
+// RSA key does not name its own. A key the token restricts to
+// CKM_RSA_PKCS_PSS would refuse a PKCS#1 v1.5 probe and so refuse a signer
+// it can perfectly well back; a key restricted the other way would refuse a
+// PSS one. Probing under what Sign will use avoids both, and proves the
+// configuration at the same time as the pair.
 func (s *Signer) proveRSAKeyPair(session pkcs11.SessionHandle, priv pkcs11.ObjectHandle, probe []byte) error {
 	pub, ok := s.publicKey.(*rsa.PublicKey)
 	if !ok {
 		return fmt.Errorf("pkcs11pool: expected an RSA public key, got %T", s.publicKey)
 	}
-	h := crypto.SHA256.New()
+
+	hash, pss := rsaProbeOptions(s.algorithm)
+	h := hash.New()
 	h.Write(probe)
 	digest := h.Sum(nil)
 
-	block, err := pkcs1v15DigestInfo(digest, crypto.SHA256)
+	if pss != nil {
+		mech, err := pssMechanism(digest, pss, pub.N.BitLen())
+		if err != nil {
+			return err
+		}
+		sig, err := s.pool.SignWithMechanism(session, priv, digest, mech)
+		if err != nil {
+			return fmt.Errorf("pkcs11pool: the key pair could not be proved: %w", err)
+		}
+		if err := rsa.VerifyPSS(pub, hash, digest, sig, pss); err != nil {
+			return errKeyPairMismatch
+		}
+		return nil
+	}
+
+	block, err := pkcs1v15DigestInfo(digest, hash)
 	if err != nil {
 		return err
 	}
@@ -246,10 +310,34 @@ func (s *Signer) proveRSAKeyPair(session pkcs11.SessionHandle, priv pkcs11.Objec
 	if err != nil {
 		return fmt.Errorf("pkcs11pool: the key pair could not be proved: %w", err)
 	}
-	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, sig); err != nil { // NOSONAR: see the comment above - the padding is the token's, and the probe only identifies the key
+	if err := rsa.VerifyPKCS1v15(pub, hash, digest, sig); err != nil { // NOSONAR: the padding is the token's own, chosen by the configured algorithm; the probe only identifies the key
 		return errKeyPairMismatch
 	}
 	return nil
+}
+
+// rsaProbeOptions picks the hash and, for a PSS algorithm, the PSS options
+// the probe should be signed under.
+//
+// An unconfigured key is RS256, which is what Algorithm() reports for an RSA
+// key with no algorithm set. Every name here has already been accepted by
+// setAlgorithm, so an unrecognized one can only be a key that names itself,
+// and RS256 is the right answer for it too.
+func rsaProbeOptions(algorithm string) (crypto.Hash, *rsa.PSSOptions) {
+	switch algorithm {
+	case "RS384":
+		return crypto.SHA384, nil
+	case "RS512":
+		return crypto.SHA512, nil
+	case "PS256":
+		return crypto.SHA256, &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthEqualsHash}
+	case "PS384":
+		return crypto.SHA384, &rsa.PSSOptions{Hash: crypto.SHA384, SaltLength: rsa.PSSSaltLengthEqualsHash}
+	case "PS512":
+		return crypto.SHA512, &rsa.PSSOptions{Hash: crypto.SHA512, SaltLength: rsa.PSSSaltLengthEqualsHash}
+	default:
+		return crypto.SHA256, nil
+	}
 }
 
 // proveEdwardsKeyPair signs the probe with CKM_EDDSA and checks it under the

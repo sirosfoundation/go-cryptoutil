@@ -186,70 +186,91 @@ func (s *Signer) proveKeyPair(session pkcs11.SessionHandle, priv pkcs11.ObjectHa
 
 	switch s.keyType {
 	case pkcs11.CKK_EC:
-		pub, ok := s.publicKey.(*ecdsa.PublicKey)
-		if !ok {
-			return fmt.Errorf("pkcs11pool: expected an ECDSA public key, got %T", s.publicKey)
-		}
-		hash, err := ecdsaProbeHash(pub.Curve)
-		if err != nil {
-			return err
-		}
-		h := hash.New()
-		h.Write(probe)
-		digest := h.Sum(nil)
-
-		sig, err := s.pool.SignECDSAForCurve(session, priv, digest, pub.Curve)
-		if err != nil {
-			return fmt.Errorf("pkcs11pool: the key pair could not be proved: %w", err)
-		}
-		if !ecdsa.VerifyASN1(pub, digest, sig) {
-			return errKeyPairMismatch
-		}
-		return nil
-
+		return s.proveECDSAKeyPair(session, priv, probe)
 	case pkcs11.CKK_RSA:
-		pub, ok := s.publicKey.(*rsa.PublicKey)
-		if !ok {
-			return fmt.Errorf("pkcs11pool: expected an RSA public key, got %T", s.publicKey)
-		}
-		h := crypto.SHA256.New()
-		h.Write(probe)
-		digest := h.Sum(nil)
-
-		block, err := pkcs1v15DigestInfo(digest, crypto.SHA256)
-		if err != nil {
-			return err
-		}
-		sig, err := s.pool.SignRSAPKCS(session, priv, block)
-		if err != nil {
-			return fmt.Errorf("pkcs11pool: the key pair could not be proved: %w", err)
-		}
-		if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, sig); err != nil {
-			return errKeyPairMismatch
-		}
-		return nil
-
+		return s.proveRSAKeyPair(session, priv, probe)
 	case ckkECEdwards:
-		if s.edCurve != edwardsEd25519 {
-			return fmt.Errorf("pkcs11pool: a %s key pair cannot be proved: CKM_EDDSA needs CK_EDDSA_PARAMS, which miekg/pkcs11 cannot build", s.edCurve)
-		}
-		pub, ok := s.publicKey.(ed25519.PublicKey)
-		if !ok {
-			return fmt.Errorf("pkcs11pool: expected an Ed25519 public key, got %T", s.publicKey)
-		}
-		// PureEdDSA signs the message, so the probe goes in whole.
-		sig, err := s.pool.SignEdDSA(session, priv, probe)
-		if err != nil {
-			return fmt.Errorf("pkcs11pool: the key pair could not be proved: %w", err)
-		}
-		if !ed25519.Verify(pub, probe, sig) {
-			return errKeyPairMismatch
-		}
-		return nil
-
+		return s.proveEdwardsKeyPair(session, priv, probe)
 	default:
 		return fmt.Errorf("pkcs11pool: unsupported key type for signing: %d", s.keyType)
 	}
+}
+
+// proveECDSAKeyPair signs the probe's digest with CKM_ECDSA and checks it
+// under the public key supplied.
+func (s *Signer) proveECDSAKeyPair(session pkcs11.SessionHandle, priv pkcs11.ObjectHandle, probe []byte) error {
+	pub, ok := s.publicKey.(*ecdsa.PublicKey)
+	if !ok {
+		return fmt.Errorf("pkcs11pool: expected an ECDSA public key, got %T", s.publicKey)
+	}
+	hash, err := ecdsaProbeHash(pub.Curve)
+	if err != nil {
+		return err
+	}
+	h := hash.New()
+	h.Write(probe)
+	digest := h.Sum(nil)
+
+	sig, err := s.pool.SignECDSAForCurve(session, priv, digest, pub.Curve)
+	if err != nil {
+		return fmt.Errorf("pkcs11pool: the key pair could not be proved: %w", err)
+	}
+	if !ecdsa.VerifyASN1(pub, digest, sig) {
+		return errKeyPairMismatch
+	}
+	return nil
+}
+
+// proveRSAKeyPair signs the probe's digest with CKM_RSA_PKCS and checks it
+// under the public key supplied.
+//
+// PKCS#1 v1.5 rather than PSS on purpose: it is the mechanism this package
+// signs an RSA key with by default, and it is the one every token that can
+// sign at all implements. Probing under PSS would refuse a token that holds
+// a perfectly usable key and lacks CKM_RSA_PKCS_PSS. The probe proves which
+// private key answered, which does not depend on the padding either way.
+func (s *Signer) proveRSAKeyPair(session pkcs11.SessionHandle, priv pkcs11.ObjectHandle, probe []byte) error {
+	pub, ok := s.publicKey.(*rsa.PublicKey)
+	if !ok {
+		return fmt.Errorf("pkcs11pool: expected an RSA public key, got %T", s.publicKey)
+	}
+	h := crypto.SHA256.New()
+	h.Write(probe)
+	digest := h.Sum(nil)
+
+	block, err := pkcs1v15DigestInfo(digest, crypto.SHA256)
+	if err != nil {
+		return err
+	}
+	sig, err := s.pool.SignRSAPKCS(session, priv, block)
+	if err != nil {
+		return fmt.Errorf("pkcs11pool: the key pair could not be proved: %w", err)
+	}
+	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, sig); err != nil { // NOSONAR: see the comment above - the padding is the token's, and the probe only identifies the key
+		return errKeyPairMismatch
+	}
+	return nil
+}
+
+// proveEdwardsKeyPair signs the probe with CKM_EDDSA and checks it under the
+// public key supplied.
+func (s *Signer) proveEdwardsKeyPair(session pkcs11.SessionHandle, priv pkcs11.ObjectHandle, probe []byte) error {
+	if s.edCurve != edwardsEd25519 {
+		return fmt.Errorf("pkcs11pool: a %s key pair cannot be proved: CKM_EDDSA needs CK_EDDSA_PARAMS, which miekg/pkcs11 cannot build", s.edCurve)
+	}
+	pub, ok := s.publicKey.(ed25519.PublicKey)
+	if !ok {
+		return fmt.Errorf("pkcs11pool: expected an Ed25519 public key, got %T", s.publicKey)
+	}
+	// PureEdDSA signs the message, so the probe goes in whole.
+	sig, err := s.pool.SignEdDSA(session, priv, probe)
+	if err != nil {
+		return fmt.Errorf("pkcs11pool: the key pair could not be proved: %w", err)
+	}
+	if !ed25519.Verify(pub, probe, sig) {
+		return errKeyPairMismatch
+	}
+	return nil
 }
 
 // errKeyPairMismatch is the refusal when the probe signature does not verify.

@@ -78,6 +78,10 @@ jobs:
       # is loaded into the test process.
       SOFTHSMV3_COMMIT: e9d3398e6b93b8fc36276a0932f763d31455bd73
       OPENSSL_VERSION: 3.5.10
+      # Published alongside the release as openssl-3.5.10.tar.gz.sha256.
+      # The tarball is compiled into a library this job loads into the
+      # test process, so it is checked rather than trusted.
+      OPENSSL_SHA256: 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
       OPENSSL_PREFIX: /opt/openssl-3.5
     steps:
     - uses: actions/checkout@v7
@@ -95,14 +99,19 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ${{ env.OPENSSL_PREFIX }}
-        key: openssl-${{ env.OPENSSL_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+        # The digest is part of the key so that changing what is
+        # downloaded always rebuilds rather than restoring the old build.
+        key: openssl-${{ env.OPENSSL_VERSION }}-${{ env.OPENSSL_SHA256 }}-${{ runner.os }}-${{ runner.arch }}
     - name: build OpenSSL ${{ env.OPENSSL_VERSION }}
       if: steps.cache-openssl.outputs.cache-hit != 'true'
       run: |
         sudo mkdir -p "$OPENSSL_PREFIX"
         sudo chown "$USER" "$OPENSSL_PREFIX"
-        curl -fsSL -o openssl.tar.gz \
+        # --proto-redir keeps a redirect from walking the download off
+        # HTTPS, which -L would otherwise follow.
+        curl -fsSL --proto '=https' --proto-redir '=https' -o openssl.tar.gz \
           "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
+        echo "${OPENSSL_SHA256}  openssl.tar.gz" | sha256sum -c -
         tar xzf openssl.tar.gz
         cd "openssl-${OPENSSL_VERSION}"
         ./Configure --prefix="$OPENSSL_PREFIX" --openssldir="$OPENSSL_PREFIX/ssl" shared

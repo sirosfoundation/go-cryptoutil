@@ -30,8 +30,9 @@ built first:
 
 ```sh
 OPENSSL_PREFIX=/opt/openssl-3.5
-curl -fsSL -o openssl.tar.gz \
+curl -fsSL --proto '=https' --proto-redir '=https' -o openssl.tar.gz \
   https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+echo "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  openssl.tar.gz" | sha256sum -c -
 tar xzf openssl.tar.gz && cd openssl-3.5.10
 ./Configure --prefix="$OPENSSL_PREFIX" --openssldir="$OPENSSL_PREFIX/ssl" shared
 make -j"$(nproc)" && make install_sw

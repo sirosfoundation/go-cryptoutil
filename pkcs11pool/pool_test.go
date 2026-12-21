@@ -18,6 +18,44 @@ import (
 	"github.com/miekg/pkcs11"
 )
 
+// requireTokenEnv names the variable that turns a missing token from a
+// skip into a failure. Every CI job that installs a token sets it, because
+// these tests only prove something when a token is there to answer them:
+// before SoftHSM was installed at all, the whole suite "passed" by running
+// nothing, and a second token's job can fail the same way the moment its
+// build moves the library somewhere else.
+const requireTokenEnv = "PKCS11POOL_REQUIRE_TOKEN"
+
+// mustHaveToken reports whether the caller has said a token will be there.
+func mustHaveToken() bool {
+	return os.Getenv(requireTokenEnv) != ""
+}
+
+// noToken ends the test for want of a token: a skip ordinarily, a failure
+// where the caller has said one would be there.
+func noToken(t *testing.T, reason string) {
+	t.Helper()
+	if mustHaveToken() {
+		t.Fatalf("%s is set, so these tests must run: %s", requireTokenEnv, reason)
+	}
+	t.Skip(reason)
+}
+
+// chosenModule returns the module SOFTHSM2_MODULE names. A name that
+// cannot be used is an error rather than a reason to look elsewhere: the
+// caller named one token, and quietly loading whichever other token the
+// machine happens to carry would test something the caller did not ask
+// for and report it under this one's name.
+func chosenModule(named string) (string, error) {
+	if named == "" {
+		return "", nil
+	}
+	if _, err := os.Stat(named); err != nil {
+		return "", fmt.Errorf("SOFTHSM2_MODULE names %q, which cannot be used: %w", named, err)
+	}
+	return named, nil
+}
+
 // testConfig returns a Config for a SoftHSM test token.
 // It creates a temporary token directory and initializes a test token.
 func testConfig(t *testing.T) Config {
@@ -25,10 +63,13 @@ func testConfig(t *testing.T) Config {
 
 	// Skip if SoftHSM is not available.
 	if _, err := exec.LookPath("softhsm2-util"); err != nil {
-		t.Skip("softhsm2-util not found; skipping PKCS#11 integration tests")
+		noToken(t, "softhsm2-util not found; skipping PKCS#11 integration tests")
 	}
 
-	modulePath := os.Getenv("SOFTHSM2_MODULE")
+	modulePath, err := chosenModule(os.Getenv("SOFTHSM2_MODULE"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if modulePath == "" {
 		// Try common paths.
 		for _, p := range []string{
@@ -43,7 +84,7 @@ func testConfig(t *testing.T) Config {
 		}
 	}
 	if modulePath == "" {
-		t.Skip("SoftHSM2 module not found")
+		noToken(t, "SoftHSM2 module not found")
 	}
 
 	tmpDir := t.TempDir()
@@ -53,14 +94,18 @@ func testConfig(t *testing.T) Config {
 	}
 
 	confFile := filepath.Join(tmpDir, "softhsm2.conf")
-	if err := os.WriteFile(confFile, []byte("directories.tokendir = "+tokenDir+"\n"), 0o600); err != nil {
+	if err = os.WriteFile(confFile, []byte("directories.tokendir = "+tokenDir+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SOFTHSM2_CONF", confFile)
 
-	// Initialize token.
+	// Initialize token. The module is named explicitly: softhsm2-util
+	// otherwise loads the one it was compiled against, so with a second
+	// token on the machine the token would be created by one library and
+	// read by another.
 	cmd := exec.Command("softhsm2-util", "--init-token", "--slot", "0",
-		"--label", "test-token", "--pin", "1234", "--so-pin", "5678")
+		"--label", "test-token", "--pin", "1234", "--so-pin", "5678",
+		"--module", modulePath)
 	cmd.Env = append(os.Environ(), "SOFTHSM2_CONF="+confFile)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

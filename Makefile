@@ -35,9 +35,12 @@ check-modules: ## Fail if a nested go.mod contains a replace directive
 test-release-script: ## Test scripts/release.sh in a temp clone with a fake remote
 	GOWORK=off scripts/release_test.sh
 
+# -count=1 because these tests answer about a PKCS#11 token, which is not
+# an input Go's test cache can see: with the cache restored, a run reports
+# "ok (cached)" without the token having been touched at all.
 .PHONY: test-pkcs11pool
 test-pkcs11pool: ## Run pkcs11pool module tests (nested module, not reached by ./...)
-	cd pkcs11pool && go test -v -race ./...
+	cd pkcs11pool && go test -count=1 -v -race ./...
 
 .PHONY: test-ed448
 test-ed448: ## Run ed448 module tests (nested module, not reached by ./...)

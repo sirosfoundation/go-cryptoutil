@@ -160,7 +160,10 @@ jobs:
     # green run into a failure. Without it this job's whole reason for
     # existing could evaporate silently the day a path changes.
     - name: run pkcs11pool tests against SoftHSMv3
-      run: cd pkcs11pool && go test -race ./...
+      # -count=1: setup-go restores Go's test cache, so without it a run
+      # reports "ok (cached)" and the token is never loaded - the same
+      # vacuous green PKCS11POOL_REQUIRE_TOKEN exists to prevent.
+      run: cd pkcs11pool && go test -count=1 -race ./...
       env:
         LD_LIBRARY_PATH: ${{ env.OPENSSL_PREFIX }}/lib64:${{ env.OPENSSL_PREFIX }}/lib
         SOFTHSM2_MODULE: ${{ github.workspace }}/softhsmv3-build/libsofthsmv3.so

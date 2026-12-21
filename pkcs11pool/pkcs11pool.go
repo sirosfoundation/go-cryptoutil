@@ -1,7 +1,8 @@
 // Package pkcs11pool provides a pooled PKCS#11 session manager and crypto.Signer
 // implementation for HSM-backed signing operations. It supports EC (P-256, P-384,
-// P-521) and RSA keys, session pooling with automatic recovery, key generation,
-// ECDH key agreement, and context-aware session checkout.
+// P-521), RSA and Edwards (Ed25519, Ed448) keys, session pooling with automatic
+// recovery, key generation, ECDH key agreement, and context-aware session
+// checkout.
 //
 // Usage:
 //

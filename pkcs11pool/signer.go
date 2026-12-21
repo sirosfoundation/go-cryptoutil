@@ -29,13 +29,49 @@ type Signer struct {
 	// Algorithm reports; which signature a Sign produces is still decided
 	// by the opts passed to Sign.
 	algorithm string
+	// eddsaParams decides which Edwards curves CKM_EDDSA carries a
+	// CK_EDDSA_PARAMS for. The zero value is the specification's own
+	// answer; see WithEdDSAParameters.
+	eddsaParams EdDSAParameterMode
 }
 
 // SignerOption configures a Signer at construction.
 type SignerOption func(*signerOptions)
 
 type signerOptions struct {
-	algorithm string
+	algorithm   string
+	eddsaParams EdDSAParameterMode
+}
+
+// EdDSAParameterMode decides which Edwards curves CKM_EDDSA carries a
+// CK_EDDSA_PARAMS for.
+type EdDSAParameterMode int
+
+const (
+	// EdDSAParametersPerSpec is the default and what PKCS#11 v3.2 Table 73
+	// asks for: a parameter for Ed448, where one is required, and none for
+	// Ed25519, where it is optional and absence already means pure mode.
+	EdDSAParametersPerSpec EdDSAParameterMode = iota
+	// EdDSAParametersAlways sends the parameter for both curves, for a
+	// token that wants one for Ed25519 as well.
+	EdDSAParametersAlways
+	// EdDSAParametersNever sends it for neither, for a token that refuses a
+	// parameter it has no use for. A token that reads the parameter is then
+	// left to infer pure mode from the key, which v3.2 Table 73 does not
+	// promise it will do.
+	EdDSAParametersNever
+)
+
+// WithEdDSAParameters overrides which curves CKM_EDDSA carries a
+// CK_EDDSA_PARAMS for.
+//
+// The default follows the specification and needs no option. This exists
+// for a token that disagrees with it - in either direction, because both
+// disagreements are real: SoftHSM 2.6.1 accepts a parameter of any length
+// for either curve without reading it, and tokens predating v3.0 reject a
+// non-NULL pParameter outright.
+func WithEdDSAParameters(mode EdDSAParameterMode) SignerOption {
+	return func(o *signerOptions) { o.eddsaParams = mode }
 }
 
 // rsaMinKeyBits is the smallest RSA modulus RFC 7518 section 3.3 permits
@@ -88,7 +124,7 @@ func NewSigner(pool *Pool, sel KeySelector, opts ...SignerOption) (*Signer, erro
 		if err != nil {
 			return nil, err
 		}
-		signer := &Signer{pool: pool, sel: sel, publicKey: pubKey, keyType: kt, edCurve: curve}
+		signer := &Signer{pool: pool, sel: sel, publicKey: pubKey, keyType: kt, edCurve: curve, eddsaParams: o.eddsaParams}
 		if err := signer.setAlgorithm(o.algorithm); err != nil {
 			return nil, err
 		}
@@ -101,10 +137,11 @@ func NewSigner(pool *Pool, sel KeySelector, opts ...SignerOption) (*Signer, erro
 	}
 
 	signer := &Signer{
-		pool:      pool,
-		sel:       sel,
-		publicKey: pubKey,
-		keyType:   kt,
+		pool:        pool,
+		sel:         sel,
+		publicKey:   pubKey,
+		keyType:     kt,
+		eddsaParams: o.eddsaParams,
 	}
 	if err := signer.setAlgorithm(o.algorithm); err != nil {
 		return nil, err
@@ -295,15 +332,6 @@ func (s *Signer) prepare(digest []byte, opts crypto.SignerOpts) ([]byte, []*pkcs
 		return digest, nil, nil
 
 	case ckkECEdwards:
-		// Ed448 needs a CK_EDDSA_PARAMS that miekg/pkcs11 v1.1.2 cannot
-		// build. Refusing here, before a session is taken, is the whole
-		// point: a token that enforces the parameter would fail the Sign
-		// instead, and Sign reads a failure as a broken session - closing a
-		// healthy one, logging in again, and retrying something that cannot
-		// succeed either time. See issue #73.
-		if s.edCurve != edwardsEd25519 {
-			return nil, nil, fmt.Errorf("pkcs11pool: signing with %s is not supported yet: CKM_EDDSA needs CK_EDDSA_PARAMS, which miekg/pkcs11 cannot build", s.edCurve)
-		}
 		// PureEdDSA hashes the message itself (RFC 8032 section 4), which is
 		// why crypto.Signer implementations for Ed25519 are called with
 		// crypto.Hash(0). A caller that pre-hashed would have this sign the
@@ -314,14 +342,27 @@ func (s *Signer) prepare(digest []byte, opts crypto.SignerOpts) ([]byte, []*pkcs
 		}
 		// ed25519.Options reports HashFunc() == 0 for Ed25519ctx as well as
 		// for pure Ed25519, so the check above lets a context through. The
-		// context changes what gets signed (RFC 8032 section 5.1), and this
-		// mechanism call does not carry one, so honoring the request is
-		// impossible and ignoring it would hand back a plain signature that
-		// fails to verify under the options the caller asked for.
+		// context changes what gets signed (RFC 8032 section 5.1), and the
+		// CK_EDDSA_PARAMS built here cannot carry one: pContextData has to
+		// point at memory the token can read, and miekg/pkcs11 copies a
+		// []byte parameter into an arena whose address it never hands back.
+		// Honoring the request is therefore impossible, and ignoring it
+		// would hand back a plain signature that fails to verify under the
+		// options the caller asked for.
 		if ed, ok := opts.(*ed25519.Options); ok && ed.Context != "" {
 			return nil, nil, fmt.Errorf("pkcs11pool: Ed25519ctx is not supported: a context cannot be passed to CKM_EDDSA here")
 		}
-		return digest, nil, nil
+		// Built here, before a session is taken, because it can be refused:
+		// a platform whose CK_EDDSA_PARAMS layout no token has confirmed
+		// has nothing safe to send. A refusal at SignInit would reach
+		// Sign's recovery path, which reads any failure as a broken session
+		// - closing a healthy one, logging in again, and retrying something
+		// that cannot succeed either time.
+		mech, err := eddsaMechanism(s.edCurve, s.eddsaParams)
+		if err != nil {
+			return nil, nil, err
+		}
+		return digest, mech, nil
 
 	case pkcs11.CKK_RSA:
 		if pss, ok := opts.(*rsa.PSSOptions); ok {
@@ -372,7 +413,7 @@ func (s *Signer) signWith(session pkcs11.SessionHandle, block []byte, mech []*pk
 		}
 		return s.pool.SignECDSA(session, privHandle, block)
 	case ckkECEdwards:
-		return s.pool.SignEdDSA(session, privHandle, block)
+		return s.pool.signEdDSAWith(session, privHandle, block, mech)
 	case pkcs11.CKK_RSA:
 		if mech != nil {
 			return s.pool.SignWithMechanism(session, privHandle, block, mech)

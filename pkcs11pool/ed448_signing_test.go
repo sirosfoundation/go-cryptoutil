@@ -2,6 +2,7 @@ package pkcs11pool
 
 import (
 	"crypto"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/asn1"
 	"os"
@@ -113,6 +114,22 @@ func TestAnEd448KeyOnTheTokenSignsAndVerifies(t *testing.T) {
 	verifyEd448(t, pub, []byte("a different message"), sig, false)
 }
 
+// assertPureEdDSAParams checks a parameter is the struct the token expects,
+// asking for pure mode with no context: phFlag CK_FALSE, ulContextDataLen 0,
+// pContextData NULL. A phFlag left true would ask the token for Ed448ph,
+// which signs something else entirely.
+func assertPureEdDSAParams(t *testing.T, got []byte) {
+	t.Helper()
+	if len(got) != eddsaParamsSize {
+		t.Fatalf("parameter is %d bytes, want sizeof(CK_EDDSA_PARAMS) = %d", len(got), eddsaParamsSize)
+	}
+	for i, b := range got {
+		if b != 0 {
+			t.Fatalf("byte %d of CK_EDDSA_PARAMS is 0x%02x, want 0 for pure mode with no context", i, b)
+		}
+	}
+}
+
 // Which curves carry the parameter, and what the overrides do to that.
 func TestTheEdDSAParameterFollowsTheCurve(t *testing.T) {
 	paramOf := func(t *testing.T, curve edwardsCurve, mode EdDSAParameterMode) []byte {
@@ -150,17 +167,7 @@ func TestTheEdDSAParameterFollowsTheCurve(t *testing.T) {
 				}
 				return
 			}
-			if len(got) != eddsaParamsSize {
-				t.Fatalf("parameter is %d bytes, want sizeof(CK_EDDSA_PARAMS) = %d", len(got), eddsaParamsSize)
-			}
-			// Pure mode, no context: phFlag CK_FALSE, ulContextDataLen 0,
-			// pContextData NULL. A phFlag left true would ask the token for
-			// Ed448ph, which signs something else entirely.
-			for i, b := range got {
-				if b != 0 {
-					t.Fatalf("byte %d of CK_EDDSA_PARAMS is 0x%02x, want 0 for pure mode with no context", i, b)
-				}
-			}
+			assertPureEdDSAParams(t, got)
 		})
 	}
 }
@@ -225,5 +232,103 @@ func TestEdDSASigningRefusesAMechanismListItCannotUse(t *testing.T) {
 		if _, err := pool.signEdDSAWith(0, 0, []byte("a message"), mech); err == nil {
 			t.Errorf("a list of %d mechanisms was accepted; miekg/pkcs11 would have panicked on it", len(mech))
 		}
+	}
+}
+
+// The option has to reach the mechanism, not just the options struct, so it
+// is exercised through NewSigner and a real signature rather than asserted
+// on eddsaMechanism alone.
+func TestTheParameterOverrideReachesTheToken(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	t.Run("Ed25519 signs with a parameter it would not normally be sent", func(t *testing.T) {
+		generateEdwardsKey(t, pool, "ed25519-always", oidEd25519)
+		signer, err := NewSigner(pool, KeyByLabel("ed25519-always"),
+			WithEdDSAParameters(EdDSAParametersAlways))
+		if err != nil {
+			t.Fatalf("NewSigner: %v", err)
+		}
+		pub, ok := signer.Public().(ed25519.PublicKey)
+		if !ok {
+			t.Fatalf("Public() is %T, want ed25519.PublicKey", signer.Public())
+		}
+		message := []byte("signed under an explicit CK_EDDSA_PARAMS")
+		sig, err := signer.Sign(rand.Reader, message, crypto.Hash(0))
+		if err != nil {
+			t.Fatalf("Sign: %v", err)
+		}
+		if !ed25519.Verify(pub, message, sig) {
+			t.Error("the signature made under an explicit parameter does not verify as pure Ed25519")
+		}
+	})
+
+	t.Run("Ed448 signs with no parameter at all", func(t *testing.T) {
+		generateEdwardsKey(t, pool, "ed448-never", oidEd448)
+		signer, err := NewSigner(pool, KeyByLabel("ed448-never"),
+			WithEdDSAParameters(EdDSAParametersNever))
+		if err != nil {
+			t.Fatalf("NewSigner: %v", err)
+		}
+		pub, ok := signer.Public().([]byte)
+		if !ok {
+			t.Fatalf("Public() is %T, want []byte for Ed448", signer.Public())
+		}
+		message := []byte("signed with the parameter suppressed")
+		sig, err := signer.Sign(rand.Reader, message, crypto.Hash(0))
+		if err != nil {
+			t.Fatalf("Sign: %v", err)
+		}
+		verifyEd448(t, pub, message, sig, true)
+	})
+}
+
+// SignEdDSA is public API and no longer the path a Signer takes, so it needs
+// a test of its own rather than coverage borrowed from the Signer.
+func TestSignEdDSASignsWithoutAParameter(t *testing.T) {
+	cfg := testConfig(t)
+	pool, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer pool.Close()
+
+	generateEdwardsKey(t, pool, "ed25519-direct", oidEd25519)
+
+	sess, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer pool.Release(sess)
+
+	pubHandle, err := pool.FindPublicKey(sess, KeyByLabel("ed25519-direct"))
+	if err != nil {
+		t.Fatalf("FindPublicKey: %v", err)
+	}
+	pubKey, _, err := pool.ExtractEdwardsPublicKey(sess, pubHandle)
+	if err != nil {
+		t.Fatalf("ExtractEdwardsPublicKey: %v", err)
+	}
+	pub, ok := pubKey.(ed25519.PublicKey)
+	if !ok {
+		t.Fatalf("extracted a %T, want ed25519.PublicKey", pubKey)
+	}
+
+	priv, err := pool.FindPrivateKey(sess, KeyByLabel("ed25519-direct"))
+	if err != nil {
+		t.Fatalf("FindPrivateKey: %v", err)
+	}
+
+	message := []byte("signed through the pool, not the signer")
+	sig, err := pool.SignEdDSA(sess, priv, message)
+	if err != nil {
+		t.Fatalf("SignEdDSA: %v", err)
+	}
+	if !ed25519.Verify(pub, message, sig) {
+		t.Error("ed25519.Verify rejected a signature SignEdDSA made")
 	}
 }

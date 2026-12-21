@@ -332,37 +332,7 @@ func (s *Signer) prepare(digest []byte, opts crypto.SignerOpts) ([]byte, []*pkcs
 		return digest, nil, nil
 
 	case ckkECEdwards:
-		// PureEdDSA hashes the message itself (RFC 8032 section 4), which is
-		// why crypto.Signer implementations for Ed25519 are called with
-		// crypto.Hash(0). A caller that pre-hashed would have this sign the
-		// digest as if it were the message, producing a signature that
-		// verifies nowhere - so refuse rather than sign the wrong thing.
-		if opts != nil && opts.HashFunc() != crypto.Hash(0) {
-			return nil, nil, fmt.Errorf("pkcs11pool: EdDSA signs the message, not a %v digest: pass crypto.Hash(0)", opts.HashFunc())
-		}
-		// ed25519.Options reports HashFunc() == 0 for Ed25519ctx as well as
-		// for pure Ed25519, so the check above lets a context through. The
-		// context changes what gets signed (RFC 8032 section 5.1), and the
-		// CK_EDDSA_PARAMS built here cannot carry one: pContextData has to
-		// point at memory the token can read, and miekg/pkcs11 copies a
-		// []byte parameter into an arena whose address it never hands back.
-		// Honoring the request is therefore impossible, and ignoring it
-		// would hand back a plain signature that fails to verify under the
-		// options the caller asked for.
-		if ed, ok := opts.(*ed25519.Options); ok && ed.Context != "" {
-			return nil, nil, fmt.Errorf("pkcs11pool: Ed25519ctx is not supported: a context cannot be passed to CKM_EDDSA here")
-		}
-		// Built here, before a session is taken, because it can be refused:
-		// a platform whose CK_EDDSA_PARAMS layout no token has confirmed
-		// has nothing safe to send. A refusal at SignInit would reach
-		// Sign's recovery path, which reads any failure as a broken session
-		// - closing a healthy one, logging in again, and retrying something
-		// that cannot succeed either time.
-		mech, err := eddsaMechanism(s.edCurve, s.eddsaParams)
-		if err != nil {
-			return nil, nil, err
-		}
-		return digest, mech, nil
+		return s.prepareEdwards(digest, opts)
 
 	case pkcs11.CKK_RSA:
 		if pss, ok := opts.(*rsa.PSSOptions); ok {
@@ -393,6 +363,42 @@ func (s *Signer) prepare(digest []byte, opts crypto.SignerOpts) ([]byte, []*pkcs
 	default:
 		return nil, nil, fmt.Errorf("pkcs11pool: unsupported key type for signing: %d", s.keyType)
 	}
+}
+
+// prepareEdwards is prepare's CKM_EDDSA arm: what an Edwards key will sign,
+// and under which mechanism, decided before any session is taken.
+func (s *Signer) prepareEdwards(digest []byte, opts crypto.SignerOpts) ([]byte, []*pkcs11.Mechanism, error) {
+	// PureEdDSA hashes the message itself (RFC 8032 section 4), which is
+	// why crypto.Signer implementations for Ed25519 are called with
+	// crypto.Hash(0). A caller that pre-hashed would have this sign the
+	// digest as if it were the message, producing a signature that
+	// verifies nowhere - so refuse rather than sign the wrong thing.
+	if opts != nil && opts.HashFunc() != crypto.Hash(0) {
+		return nil, nil, fmt.Errorf("pkcs11pool: EdDSA signs the message, not a %v digest: pass crypto.Hash(0)", opts.HashFunc())
+	}
+	// ed25519.Options reports HashFunc() == 0 for Ed25519ctx as well as
+	// for pure Ed25519, so the check above lets a context through. The
+	// context changes what gets signed (RFC 8032 section 5.1), and the
+	// CK_EDDSA_PARAMS built here cannot carry one: pContextData has to
+	// point at memory the token can read, and miekg/pkcs11 copies a
+	// []byte parameter into an arena whose address it never hands back.
+	// Honoring the request is therefore impossible, and ignoring it
+	// would hand back a plain signature that fails to verify under the
+	// options the caller asked for.
+	if ed, ok := opts.(*ed25519.Options); ok && ed.Context != "" {
+		return nil, nil, fmt.Errorf("pkcs11pool: Ed25519ctx is not supported: a context cannot be passed to CKM_EDDSA here")
+	}
+	// Built here, before a session is taken, because it can be refused:
+	// a platform whose CK_EDDSA_PARAMS layout no token has confirmed
+	// has nothing safe to send. A refusal at SignInit would reach
+	// Sign's recovery path, which reads any failure as a broken session
+	// - closing a healthy one, logging in again, and retrying something
+	// that cannot succeed either time.
+	mech, err := eddsaMechanism(s.edCurve, s.eddsaParams)
+	if err != nil {
+		return nil, nil, err
+	}
+	return digest, mech, nil
 }
 
 // signWith signs a block already prepared by prepare: the raw digest for EC

@@ -33,6 +33,11 @@ jobs:
       run: make test-ecparams
     - name: run pkcs11pool tests
       run: make test-pkcs11pool
+      # This job installed a token, so a skipped suite is a broken job,
+      # not a green one - which is what it was before SoftHSM2 was
+      # installed at all.
+      env:
+        PKCS11POOL_REQUIRE_TOKEN: "1"
     - name: run ed448 tests
       run: make test-ed448
     - name: check nested modules have no replace directives
@@ -48,6 +53,109 @@ jobs:
         config: ./.testcoverage.yml
         git-token: ${{ github.ref_name == 'main' && secrets.GITHUB_TOKEN || '' }}
         git-branch: badges
+
+  # A second PKCS#11 token.
+  #
+  # SoftHSM 2.6.1 has been the only token this suite ever ran against, so
+  # every answer it gives is that one token's. Two of the module's open
+  # gaps are gaps in the token, not in the Go: SoftHSM2 ignores
+  # CK_EDDSA_PARAMS outright, so an Ed448 or Ed25519ctx parameter cannot
+  # be proved correct there (#73), and it has no ML-DSA at all (#66).
+  # SoftHSMv3 parses CK_EDDSA_PARAMS and refuses a wrongly sized one
+  # (src/lib/SoftHSM_sign.cpp, parseEdDSAParams), and carries CKM_ML_DSA
+  # with CKA_PARAMETER_SET. It is also a second opinion on everything the
+  # suite already covers: a SoftHSM2-shaped assumption shows up here as a
+  # failure rather than as a passing test.
+  #
+  # The token is built from source: it needs OpenSSL 3.5, which no Ubuntu
+  # runner image ships. Both builds are cached, the OpenSSL one on the
+  # version and the token one on the pinned commit, so an ordinary run
+  # restores them instead of building.
+  test-pkcs11pool-softhsmv3:
+    runs-on: ubuntu-24.04
+    env:
+      # v0.33.0. A commit, not the tag: a tag can be moved and this build
+      # is loaded into the test process.
+      SOFTHSMV3_COMMIT: e9d3398e6b93b8fc36276a0932f763d31455bd73
+      OPENSSL_VERSION: 3.5.10
+      OPENSSL_PREFIX: /opt/openssl-3.5
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-go@v7
+      with:
+         go-version-file: go.mod
+    - name: let a module fetch the Go toolchain it requires
+      run: echo "GOTOOLCHAIN=auto" >> "$GITHUB_ENV"
+
+    - name: install build dependencies
+      run: sudo apt-get update && sudo apt-get install -y cmake g++ pkg-config
+
+    - name: cache OpenSSL ${{ env.OPENSSL_VERSION }}
+      id: cache-openssl
+      uses: actions/cache@v4
+      with:
+        path: ${{ env.OPENSSL_PREFIX }}
+        key: openssl-${{ env.OPENSSL_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+    - name: build OpenSSL ${{ env.OPENSSL_VERSION }}
+      if: steps.cache-openssl.outputs.cache-hit != 'true'
+      run: |
+        sudo mkdir -p "$OPENSSL_PREFIX"
+        sudo chown "$USER" "$OPENSSL_PREFIX"
+        curl -fsSL -o openssl.tar.gz \
+          "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
+        tar xzf openssl.tar.gz
+        cd "openssl-${OPENSSL_VERSION}"
+        ./Configure --prefix="$OPENSSL_PREFIX" --openssldir="$OPENSSL_PREFIX/ssl" shared
+        make -j"$(nproc)"
+        make install_sw
+
+    - name: cache SoftHSMv3
+      id: cache-softhsmv3
+      uses: actions/cache@v4
+      with:
+        path: softhsmv3-build
+        key: softhsmv3-${{ env.SOFTHSMV3_COMMIT }}-openssl-${{ env.OPENSSL_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+    - name: check out SoftHSMv3
+      if: steps.cache-softhsmv3.outputs.cache-hit != 'true'
+      uses: actions/checkout@v7
+      with:
+        repository: pqctoday/pqctoday-hsm
+        ref: ${{ env.SOFTHSMV3_COMMIT }}
+        path: softhsmv3-src
+        submodules: recursive
+    - name: build SoftHSMv3
+      if: steps.cache-softhsmv3.outputs.cache-hit != 'true'
+      # Only the module and the token tool are built. Classic McEliece is
+      # on by default and wants a cargo toolchain; nothing here signs with
+      # it, so it is left out rather than built and ignored.
+      run: |
+        cmake -B softhsmv3-src/build -S softhsmv3-src \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DBUILD_TESTS=OFF \
+          -DWITH_MCELIECE_RUST=OFF \
+          -DOPENSSL_ROOT_DIR="$OPENSSL_PREFIX"
+        cmake --build softhsmv3-src/build --target softhsmv3 softhsm2-util -j"$(nproc)"
+        mkdir -p softhsmv3-build
+        cp softhsmv3-src/build/src/lib/libsofthsmv3.so softhsmv3-build/
+        cp softhsmv3-src/build/src/bin/util/softhsm2-util softhsmv3-build/
+
+    # PKCS11POOL_REQUIRE_TOKEN turns "no token, so nothing ran" from a
+    # green run into a failure. Without it this job's whole reason for
+    # existing could evaporate silently the day a path changes.
+    # Prepended rather than set, so the Go that setup-go installed stays
+    # reachable. This step runs whether the build ran or the cache answered.
+    - name: put the SoftHSMv3 token tool first on PATH
+      run: echo "$GITHUB_WORKSPACE/softhsmv3-build" >> "$GITHUB_PATH"
+
+    # PKCS11POOL_REQUIRE_TOKEN turns "no token, so nothing ran" from a
+    # green run into a failure. Without it this job's whole reason for
+    # existing could evaporate silently the day a path changes.
+    - name: run pkcs11pool tests against SoftHSMv3
+      run: cd pkcs11pool && go test -race ./...
+      env:
+        LD_LIBRARY_PATH: ${{ env.OPENSSL_PREFIX }}/lib64:${{ env.OPENSSL_PREFIX }}/lib
+        SOFTHSM2_MODULE: ${{ github.workspace }}/softhsmv3-build/libsofthsmv3.so
+        PKCS11POOL_REQUIRE_TOKEN: "1"
 
   test-go127:
     # crypto/mldsa (AKP JWKs) needs Go 1.27; go.mod stays on 1.26.

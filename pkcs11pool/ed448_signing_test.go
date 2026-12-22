@@ -1,3 +1,9 @@
+//go:build !windows
+
+// eddsaParamsSize and ckULongSize are defined only in eddsa_params.go,
+// which is !windows: on Windows pureEdDSAParams refuses Ed448 rather than
+// guess the CK_EDDSA_PARAMS layout, so there is no size to assert there.
+
 package pkcs11pool
 
 import (

@@ -561,7 +561,7 @@ func (p *Pool) finder(session pkcs11.SessionHandle) func(int) ([]pkcs11.ObjectHa
 }
 
 // collectUpTo gathers at most n handles from a search that has already been
-// initialised with C_FindObjectsInit.
+// initialized with C_FindObjectsInit.
 //
 // C_FindObjects returns at most the number asked for, and returning fewer
 // does NOT mean no more match: a module is free to hand matches over in

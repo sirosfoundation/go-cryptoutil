@@ -537,22 +537,9 @@ func (p *Pool) FindCertificate(session pkcs11.SessionHandle, sel KeySelector) (p
 	defer p.ctx.FindObjectsFinal(session) //nolint:errcheck
 
 	// Collect up to two: the second is read only to detect ambiguity.
-	//
-	// C_FindObjects returns at most the number asked for, and returning
-	// fewer does not mean no more match - a module is free to hand matches
-	// over in batches. Asking once and finding a single handle would call an
-	// ambiguous selector unique, so keep asking until two are in hand or a
-	// call comes back empty.
-	var handles []pkcs11.ObjectHandle
-	for len(handles) < 2 {
-		batch, _, err := p.ctx.FindObjects(session, 2-len(handles))
-		if err != nil {
-			return 0, fmt.Errorf("pkcs11pool: find objects (certificate): %w", err)
-		}
-		if len(batch) == 0 {
-			break
-		}
-		handles = append(handles, batch...)
+	handles, err := collectUpTo(2, p.finder(session))
+	if err != nil {
+		return 0, fmt.Errorf("pkcs11pool: find objects (certificate): %w", err)
 	}
 
 	switch len(handles) {
@@ -563,6 +550,41 @@ func (p *Pool) FindCertificate(session pkcs11.SessionHandle, sel KeySelector) (p
 	default:
 		return 0, fmt.Errorf("pkcs11pool: certificate selector matches more than one certificate (label=%q, id=%x); narrow it", sel.Label, sel.ID)
 	}
+}
+
+// finder adapts C_FindObjects on this session to the shape collectUpTo wants.
+func (p *Pool) finder(session pkcs11.SessionHandle) func(int) ([]pkcs11.ObjectHandle, error) {
+	return func(max int) ([]pkcs11.ObjectHandle, error) {
+		handles, _, err := p.ctx.FindObjects(session, max)
+		return handles, err
+	}
+}
+
+// collectUpTo gathers at most n handles from a search that has already been
+// initialised with C_FindObjectsInit.
+//
+// C_FindObjects returns at most the number asked for, and returning fewer
+// does NOT mean no more match: a module is free to hand matches over in
+// batches, and the search is finished only when a call comes back empty.
+// Asking once for two and getting one would call an ambiguous selector
+// unique - which, for a caller that then proves one key and signs with
+// whatever a later lookup finds, is the whole bug.
+//
+// Lives here, shared, because that reasoning is subtle enough that a second
+// copy is a second chance to get it wrong.
+func collectUpTo(n int, next func(max int) ([]pkcs11.ObjectHandle, error)) ([]pkcs11.ObjectHandle, error) {
+	var handles []pkcs11.ObjectHandle
+	for len(handles) < n {
+		batch, err := next(n - len(handles))
+		if err != nil {
+			return nil, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		handles = append(handles, batch...)
+	}
+	return handles, nil
 }
 
 // ExtractCertificate reads CKA_VALUE from a certificate object and parses the

@@ -149,8 +149,11 @@ func (p *Pool) findTheOnlyPrivateKey(session pkcs11.SessionHandle, sel KeySelect
 	}
 	defer p.ctx.FindObjectsFinal(session) //nolint:errcheck
 
-	// Two asked for, so a second match is seen rather than inferred.
-	handles, _, err := p.ctx.FindObjects(session, 2)
+	// Up to two, so a second match is seen rather than inferred. collectUpTo
+	// keeps asking rather than trusting one call: a module that hands matches
+	// over one at a time would otherwise make an ambiguous selector look
+	// unique, and this function exists precisely to refuse that.
+	handles, err := collectUpTo(2, p.finder(session))
 	if err != nil {
 		return 0, fmt.Errorf("pkcs11pool: find objects (private): %w", err)
 	}

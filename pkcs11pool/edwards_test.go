@@ -113,13 +113,10 @@ func TestEd25519SignerVerifiesWithAStandardVerifier(t *testing.T) {
 	}
 }
 
-// Ed448 keys are read from the token, but signing with one is refused: it
-// needs a CK_EDDSA_PARAMS that miekg/pkcs11 v1.1.2 cannot build. The refusal
-// is the point. On SoftHSM, which does not enforce the parameter, signing
-// would appear to work and would then fail on a token that does - and that
-// failure would reach Sign's recovery path and churn a healthy session.
-// Tracked in #73.
-func TestEd448KeyIsReadButSigningIsRefused(t *testing.T) {
+// Ed448 keys read off the token carry no Go type, so the signer reports
+// the raw bytes and names the algorithm from the curve it recorded. Signing
+// with one is covered in ed448_signing_test.go.
+func TestEd448KeyIsReadAsRawBytes(t *testing.T) {
 	cfg := testConfig(t)
 	pool, err := New(cfg)
 	if err != nil {
@@ -143,10 +140,6 @@ func TestEd448KeyIsReadButSigningIsRefused(t *testing.T) {
 	}
 	if got := signer.Algorithm(); got != "EdDSA" {
 		t.Errorf("Algorithm() = %q, want EdDSA", got)
-	}
-
-	if _, err := signer.Sign(rand.Reader, []byte("a message"), crypto.Hash(0)); err == nil {
-		t.Fatal("Sign produced an Ed448 signature; it must refuse until CK_EDDSA_PARAMS is supported")
 	}
 }
 

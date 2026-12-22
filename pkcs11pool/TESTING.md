@@ -17,9 +17,16 @@ leaves nothing behind and needs no system token.
 ## SoftHSMv3
 
 A second token, because SoftHSM2 answers only for itself. It parses
-`CK_EDDSA_PARAMS` and refuses a wrongly sized one, which is what makes
-Ed448 and Ed25519ctx provable (#73), and it carries `CKM_ML_DSA` with
-`CKA_PARAMETER_SET` (#66).
+`CK_EDDSA_PARAMS` and refuses a wrongly sized one, which is what makes the
+Ed448 parameter provable rather than guessed (#73), and it carries
+`CKM_ML_DSA` with `CKA_PARAMETER_SET` (#66).
+
+Two Ed448 tests only mean something here. `TestATokenThatReadsTheParameter-
+RefusesAWrongSizedOne` skips on SoftHSM2, which accepts a parameter of any
+length without reading it. And a wrong `phFlag` would make the token sign
+Ed448ph, which SoftHSM2 would neither notice nor produce differently — the
+signing test checks its signature with `openssl`, not with the token that
+made it, so the two can be told apart.
 
 It is [AGPL-3.0](https://github.com/pqctoday/pqctoday-hsm/blob/main/LICENSE)
 and is built from source as a test fixture: it is loaded by the test

@@ -162,20 +162,30 @@ jobs:
             gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${args[@]}" --jq .body > "$notes"
           fi
 
-          cat >> "$notes" <<FOOTER
+          # The module list comes from discover_modules, the same helper
+          # release.sh tags with, so a module added later cannot be tagged by
+          # the release and then left out of the notes that tell people to pin
+          # it. Hardcoding three names is how ed448 and jcs went unmentioned.
+          . scripts/lib-modules.sh
+          mapfile -t mods < <(discover_modules)
+          # shellcheck disable=SC2016  # the backticks below are literal markdown, not command substitution
+          tag_list=$(printf '`%s`, ' "$TAG"; for m in "${mods[@]}"; do
+            [ "$m" = . ] || printf '`%s/%s`, ' "$m" "$TAG"; done)
+          tag_list=${tag_list%, }
+          tag_list=$(printf '%s' "$tag_list" | sed 's/\(.*\), /\1 and /')
+          get_lines=$(printf 'go get github.com/sirosfoundation/go-cryptoutil@%s\n' "$TAG"
+            for m in "${mods[@]}"; do
+              [ "$m" = . ] || printf 'go get github.com/sirosfoundation/go-cryptoutil/%s@%s\n' "$m" "$TAG"
+            done)
 
-          ---
-          This release is versioned as one unit. It consists of the module tags
-          \`$TAG\`, \`brainpool/$TAG\`, \`ecparams/$TAG\` and \`pkcs11pool/$TAG\`, all at the
-          same commit. Pin the same version for every module you import:
-
-          \`\`\`
-          go get github.com/sirosfoundation/go-cryptoutil@$TAG
-          go get github.com/sirosfoundation/go-cryptoutil/brainpool@$TAG
-          go get github.com/sirosfoundation/go-cryptoutil/ecparams@$TAG
-          go get github.com/sirosfoundation/go-cryptoutil/pkcs11pool@$TAG
-          \`\`\`
-          FOOTER
+          # shellcheck disable=SC2016  # literal markdown backticks and fences
+          {
+            printf '\n---\n'
+            printf 'This release is versioned as one unit. It consists of the module tags\n'
+            printf '%s, all at the\n' "$tag_list"
+            printf 'same commit. Pin the same version for every module you import:\n\n'
+            printf '```\n%s\n```\n' "$get_lines"
+          } >> "$notes"
 
           flags=()
           [[ "$TAG" == *-* ]] && flags+=(--prerelease)

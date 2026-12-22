@@ -159,25 +159,65 @@ func edwardsKeySize(curve edwardsCurve) (int, error) {
 	}
 }
 
-// SignEdDSA signs a message with CKM_EDDSA and no mechanism parameters,
-// which selects PureEdDSA.
+// SignEdDSA signs a message with CKM_EDDSA and no mechanism parameter,
+// which selects PureEdDSA on every token that takes one.
 //
-// Ed25519 only: absent parameters are what tokens accept for pure Ed25519,
-// but Ed448 implementations read phFlag and the context out of a
-// CK_EDDSA_PARAMS, and miekg/pkcs11 v1.1.2 cannot build that struct - it
-// carries a pointer, and the library models no such parameter type. Signing
-// an Ed448 key here would work on SoftHSM, which does not enforce it, and
-// fail on a token that does; the caller is refused before a session is taken
-// instead. See issue #73.
+// This is the Ed25519 shape: v3.2 Table 73 marks the parameter optional for
+// Ed25519 and absence means pure mode, so a token that is happy with no
+// parameter today is not asked to change. Ed448 is marked required there,
+// and goes through a [Signer], which knows the key's curve and sends the
+// parameter.
 //
 // The argument is the MESSAGE, not a digest: PureEdDSA hashes internally
 // (RFC 8032 section 4), which is also why crypto.Signer implementations for
 // Ed25519 take crypto.Hash(0). Handing this a digest produces a signature
 // over the wrong thing, and it will verify nowhere.
 func (p *Pool) SignEdDSA(session pkcs11.SessionHandle, privKey pkcs11.ObjectHandle, message []byte) ([]byte, error) {
-	if err := p.ctx.SignInit(session, []*pkcs11.Mechanism{
-		pkcs11.NewMechanism(ckmEDDSA, nil),
-	}, privKey); err != nil {
+	return p.signEdDSAWith(session, privKey, message,
+		[]*pkcs11.Mechanism{pkcs11.NewMechanism(ckmEDDSA, nil)})
+}
+
+// eddsaMechanism builds the CKM_EDDSA mechanism for a curve in pure mode.
+//
+// By default Ed448 carries a CK_EDDSA_PARAMS, because v3.2 Table 73 marks
+// one required there, and Ed25519 carries none, because there it is optional
+// and its absence already means pure mode - so a token that is happy today
+// is not asked to change. [WithEdDSAParameters] overrides that either way
+// for a token that disagrees.
+//
+// It can fail, and the failure has to reach the caller before a session is
+// taken: on a platform whose CK_EDDSA_PARAMS layout no token has confirmed
+// there is nothing safe to send, and discovering that at SignInit would look
+// like a broken session rather than a request that cannot be served.
+func eddsaMechanism(curve edwardsCurve, mode EdDSAParameterMode) ([]*pkcs11.Mechanism, error) {
+	send := curve == edwardsEd448
+	switch mode {
+	case EdDSAParametersAlways:
+		send = true
+	case EdDSAParametersNever:
+		send = false
+	case EdDSAParametersPerSpec:
+	}
+	if !send {
+		return []*pkcs11.Mechanism{pkcs11.NewMechanism(ckmEDDSA, nil)}, nil
+	}
+	params, err := pureEdDSAParams()
+	if err != nil {
+		return nil, err
+	}
+	return []*pkcs11.Mechanism{pkcs11.NewMechanism(ckmEDDSA, params)}, nil
+}
+
+// signEdDSAWith runs one CKM_EDDSA signature under a mechanism already
+// built. Every error it returns is the session's, which is what lets Sign
+// recover and retry.
+func (p *Pool) signEdDSAWith(session pkcs11.SessionHandle, privKey pkcs11.ObjectHandle, message []byte, mech []*pkcs11.Mechanism) ([]byte, error) {
+	// miekg/pkcs11 panics on anything but exactly one mechanism, and a
+	// panic in a signing path takes the caller's process with it.
+	if len(mech) != 1 {
+		return nil, fmt.Errorf("pkcs11pool: EdDSA needs exactly one mechanism, got %d", len(mech))
+	}
+	if err := p.ctx.SignInit(session, mech, privKey); err != nil {
 		return nil, fmt.Errorf("pkcs11pool: EdDSA SignInit: %w", err)
 	}
 	sig, err := p.ctx.Sign(session, message)

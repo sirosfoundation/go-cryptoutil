@@ -36,6 +36,25 @@ type Pool struct {
 
 	mu     sync.Mutex
 	closed bool
+
+	// inUse counts the sessions that are checked out, and idle is
+	// broadcast when it reaches zero. Close waits on them: finalizing the
+	// module while a session is mid-C_Sign runs that signature against a
+	// finalized module, which is not an error the caller can see - it is
+	// whatever the module does with memory it has freed.
+	//
+	// The count is taken before the receive from pool, not after, so a
+	// caller that is waiting for a session is already counted. Otherwise
+	// Close could see zero, tear the pool down, and leave that caller
+	// holding a session from a module that no longer exists.
+	inUse int
+	idle  *sync.Cond
+
+	// tornDown records that the sessions are closed and the module is
+	// finalized, which is what makes a second Close a no-op. It is
+	// distinct from closed: a CloseContext whose wait expired leaves the
+	// pool closed to new callers but not yet torn down.
+	tornDown bool
 }
 
 // New creates a Pool by initializing the PKCS#11 module, discovering the slot,
@@ -150,47 +169,108 @@ func newWithCtx(ctx *pkcs11.Ctx, cfg Config, ownsCtx bool) (*Pool, error) {
 		pool <- sess
 	}
 
-	return &Pool{
+	p := &Pool{
 		cfg:     cfg,
 		ctx:     ctx,
 		slotID:  slotID,
 		pool:    pool,
 		ownsCtx: ownsCtx,
-	}, nil
+	}
+	p.idle = sync.NewCond(&p.mu)
+	return p, nil
 }
 
 // Acquire gets a session from the pool, respecting context cancellation.
+//
+// A caller that is waiting for a session counts as using one: the count is
+// taken here, before the receive, so that Close waits for this caller too
+// rather than tearing the module down while it is still in the queue.
 func (p *Pool) Acquire(ctx context.Context) (pkcs11.SessionHandle, error) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		return 0, fmt.Errorf("pkcs11pool: pool is closed")
 	}
+	p.inUse++
 	p.mu.Unlock()
 
 	select {
 	case sess, ok := <-p.pool:
 		if !ok {
+			p.releaseCount()
 			return 0, fmt.Errorf("pkcs11pool: pool is closed")
 		}
 		return sess, nil
 	case <-ctx.Done():
+		p.releaseCount()
 		return 0, ctx.Err()
 	}
 }
 
-// Release returns a session to the pool. Safe to call after Close;
-// late-released sessions are closed directly.
+// releaseCount drops this caller's claim on the pool and wakes Close when
+// the last one goes. Separate from Release because a caller that never got
+// a session has a claim to drop and no handle to give back.
+func (p *Pool) releaseCount() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dropClaimLocked()
+}
+
+// dropClaimLocked decrements the in-use count and, when the last claim
+// goes, finishes a teardown Close had to defer. The floor at zero keeps a
+// double Release - which is a caller bug, not this package's - from making
+// Close wait for a session that is already back.
+//
+// The teardown belongs HERE rather than in Release, because a claim is not
+// always a session. A caller queued for one holds a claim and no handle, and
+// gives it up through releaseCount when its context expires. With the
+// teardown in Release only, this order left a closed pool open forever: the
+// holder releases, sees the queued caller still counted and defers; the
+// queued caller then gives up, reaches zero, and had nothing to run.
+func (p *Pool) dropClaimLocked() {
+	if p.inUse > 0 {
+		p.inUse--
+	}
+	if p.inUse != 0 {
+		return
+	}
+	if p.closed && !p.tornDown {
+		p.tearDownLocked()
+	}
+	p.idle.Broadcast()
+}
+
+// Release returns a session to the pool.
+//
+// Safe to call after Close has been asked for: the session goes back on the
+// channel as usual, and Close - which is waiting for exactly this - closes
+// it with the rest. It is not closed here, because the handle belongs to a
+// module Close is about to finalize and disposing of it twice is worse than
+// late.
 func (p *Pool) Release(sess pkcs11.SessionHandle) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
+
+	if p.tornDown {
+		// The teardown already ran, so the channel is closed and sending
+		// to it would panic. This handle is one no Acquire issued - a
+		// double Release, or one for a session from somewhere else - so
+		// dispose of it directly. On a pool that finalized its own
+		// context that is a no-op; on a borrowed one the session really
+		// is closed. Either way it is not leaked back into a pool that
+		// no longer exists.
 		if p.ctx != nil {
 			_ = p.ctx.CloseSession(sess)
 		}
+		p.dropClaimLocked()
 		return
 	}
+
+	// The send cannot block: the channel holds PoolSize and no more
+	// sessions than that exist. It happens before the claim is dropped so
+	// that a teardown triggered by that drop drains this session too.
 	p.pool <- sess
+	p.dropClaimLocked()
 }
 
 // RecoverSession replaces a broken session with a fresh one.
@@ -218,17 +298,116 @@ func (p *Pool) RecoverSession(broken pkcs11.SessionHandle) (pkcs11.SessionHandle
 	return sess, nil
 }
 
-// Close drains the session pool and releases the PKCS#11 context.
-// Sessions that are checked out when Close is called will be cleaned up
-// when they are returned via Release.
+// waitForSessionsLocked blocks until no session is checked out, or until
+// ctx is done. The caller holds p.mu, and [sync.Cond.Wait] releases it for
+// the duration of the wait.
+func (p *Pool) waitForSessionsLocked(ctx context.Context) error {
+	if p.inUse == 0 {
+		return nil
+	}
+
+	// sync.Cond takes no deadline, so a watcher broadcasts when ctx is
+	// done and the loop below notices. done ends the watcher on the way
+	// out, so a Close with a context that never fires leaves nothing
+	// running behind it.
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			p.mu.Lock()
+			p.idle.Broadcast()
+			p.mu.Unlock()
+		case <-done:
+		}
+	}()
+
+	for p.inUse > 0 {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("pkcs11pool: %d session(s) still checked out, so nothing was closed or finalized: %w", p.inUse, err)
+		}
+		p.idle.Wait()
+	}
+	return nil
+}
+
+// Close closes the pool's sessions and releases the PKCS#11 context.
+//
+// It never finalizes the module while a session is checked out. A session
+// that is still out is one a caller may be signing with, and finalizing
+// underneath it runs that signature against a finalized module - not an
+// error anyone can see, but whatever the module does with memory it has
+// freed. That is the bug this guards.
+//
+// Close does not wait for those sessions, because releasing one after
+// Close is a documented use of this pool and waiting here would deadlock a
+// caller doing exactly that from one goroutine. Instead the teardown is
+// deferred: the pool stops handing out sessions, and the last [Pool.Release]
+// closes the rest and finalizes.
+//
+// When that happens Close returns an error naming how many sessions were
+// still out, so a caller about to finalize a shared module - the case
+// [NewWithCtx] creates - can tell that it must not. A caller that wants to
+// wait for the teardown instead uses [Pool.CloseContext].
+//
+// Close is safe to call twice; once the teardown is done it returns nil.
 func (p *Pool) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.closed {
+	if p.tornDown {
 		return nil
 	}
 	p.closed = true
+
+	if p.inUse > 0 {
+		return fmt.Errorf("pkcs11pool: %d session(s) still checked out, so the module was not finalized; it will be when the last one is released", p.inUse)
+	}
+	p.tearDownLocked()
+	return nil
+}
+
+// CloseContext is [Pool.Close] for a caller that needs the teardown to have
+// happened before it returns - one that is about to finalize a shared
+// module, unload the library, or exit.
+//
+// It waits for the checked-out sessions to come back, which means another
+// goroutine must be releasing them: waiting for a session this goroutine
+// holds would wait forever, and ctx is what bounds that mistake.
+//
+// If ctx is done first, nothing is closed, finalized or logged out, and the
+// error says how many sessions were still out. That leaks the module rather
+// than pulling it out from under a caller still using it - a leaked module
+// holds memory, a finalized one corrupts it.
+//
+// The pool is marked closed either way, so no further Acquire succeeds, and
+// the deferred teardown in Release still runs.
+func (p *Pool) CloseContext(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.tornDown {
+		return nil
+	}
+	p.closed = true
+
+	if err := p.waitForSessionsLocked(ctx); err != nil {
+		return err
+	}
+	if p.tornDown {
+		// A Release that finished while this call was waiting already
+		// did it.
+		return nil
+	}
+	p.tearDownLocked()
+	return nil
+}
+
+// tearDownLocked closes every session, logs out and finalizes. The caller
+// holds p.mu and has established that no session is checked out, which is
+// what makes finalizing safe.
+func (p *Pool) tearDownLocked() {
+	p.tornDown = true
 
 	close(p.pool)
 	var firstSess pkcs11.SessionHandle
@@ -253,13 +432,6 @@ func (p *Pool) Close() error {
 	if p.ownsCtx {
 		_ = p.ctx.Finalize()
 	}
-	// Note: p.ctx is kept non-nil so that late Release calls can still
-	// close checked-out sessions. What that does depends on ownership: a
-	// pool that finalized its own context gets a safe no-op, while a
-	// borrowed context is still live, so the session is genuinely closed.
-	// Either way a handle returned after Close is disposed of and not
-	// leaked back into a pool that is gone.
-	return nil
 }
 
 // Ctx returns the underlying PKCS#11 context for advanced operations.

@@ -96,7 +96,7 @@ jobs:
 
     - name: cache OpenSSL ${{ env.OPENSSL_VERSION }}
       id: cache-openssl
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ${{ env.OPENSSL_PREFIX }}
         # The digest is part of the key so that changing what is
@@ -120,7 +120,7 @@ jobs:
 
     - name: cache SoftHSMv3
       id: cache-softhsmv3
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: softhsmv3-build
         key: softhsmv3-${{ env.SOFTHSMV3_COMMIT }}-openssl-${{ env.OPENSSL_VERSION }}-${{ runner.os }}-${{ runner.arch }}
@@ -215,7 +215,7 @@ jobs:
     # baseline installed above.
     - name: let a module fetch the Go toolchain it requires
       run: echo "GOTOOLCHAIN=auto" >> "$GITHUB_ENV"
-    - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+    - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
       with:
         # v2.10.0 is built with go1.26 and refuses brainpool, which targets
         # 1.27: "the Go language version used to build golangci-lint is lower
